@@ -913,7 +913,7 @@ def generate_structured_multimodal(
                     temperature=temperature,
                     timeout=call_timeout,
                     extra_headers={
-                        "HTTP-Referer": (os.getenv("APP_BASE_URL") or "https://apartment-hub.onrender.com").strip().rstrip("/") or "https://apartment-hub.onrender.com",
+                        "HTTP-Referer": (os.getenv("APP_BASE_URL") or "https://apartment-hub-2mke.onrender.com").strip().rstrip("/") or "https://apartment-hub-2mke.onrender.com",
                         "X-Title": "Shared Apartment Hub",
                     },
                 )
