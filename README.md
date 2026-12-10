@@ -13,7 +13,7 @@ Private shared apartment application for **Tamir & Mikush**, expanding from the 
 - **🌿 Plant Tracker (Preserved 100%)**:
   - Soil moisture dry-down progress bars, drinking velocity analysis, and push notification reminders.
 - **🛒 Live Shared Grocery List**:
-  - 4-second polling synchronization while shopping together (`document.visibilityState === 'visible'`).
+  - 5-second polling synchronization while shopping together (`document.visibilityState === 'visible'`, with overlap protection).
   - Supermarket walk-through layout (Produce, Bakery, Meat/Fish, Dairy/Eggs, Pantry/Dry, Frozen, Household).
   - Pinned "Staples / Running Low" quick-bar for one-tap additions.
   - Offline `localStorage` caching so the list opens instantly even during Render cold starts.
@@ -33,10 +33,20 @@ Configure these in Render or your local `.env`:
 
 | Variable | Description | Default |
 | :--- | :--- | :--- |
-| `DATABASE_URL` | Supabase PostgreSQL URI (falls back to local SQLite if unset) | `sqlite:///plants_tracker.db` |
+| `DATABASE_URL` | Supabase PostgreSQL Session Pooler URI (e.g., `aws-1-eu-central-1.pooler.supabase.com:5432` for Frankfurt; falls back to local SQLite if unset) | `sqlite:///plants_tracker.db` |
 | `APP_PASSCODE` | Shared passcode required to unlock the apartment hub | `apartment123` |
 | `SECRET_KEY` | HMAC cryptographic salt for session cookie tokens | *Random salt* |
 | `PORT` | Web server listening port | `8000` |
+| `GEMINI_API_KEY` | Primary Google Gemini API key for receipt scanning & Brain Dump | *Unset* |
+| `GEMINI_MODEL` | Primary Gemini model name | `gemini-3.8-flash` |
+| `GEMINI_FALLBACK_MODEL` | Secondary Gemini fallback model | `gemini-3.5-flash-lite` |
+| `GEMINI_THINKING_LEVEL` | Gemini thinking budget level (`MINIMAL`..`XHIGH`) | `LOW` |
+| `AI_PROVIDER_ORDER` | Ordered AI failover cascade (skips providers without keys) | `gemini,mistral,groq,openrouter` |
+| `AI_TOTAL_TIMEOUT_SECONDS` | Total time cap across the AI failover cascade (seconds) | `80` |
+| `MISTRAL_API_KEY` | Optional free Mistral AI key (`ministral-14b-2512` vision fallback) | *Unset* |
+| `GROQ_API_KEY` | Optional free Groq key (`whisper-large-v3-turbo` audio + Llama 4 vision) | *Unset* |
+| `GROQ_WHISPER_LANGUAGE` | Optional ISO-639-1 language override for Whisper (unset = auto-detect Hebrew/English) | *Unset (auto)* |
+| `OPENROUTER_API_KEY` | Optional OpenRouter backup API key | *Unset* |
 
 ---
 

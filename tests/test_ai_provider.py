@@ -29,6 +29,8 @@ def clean_ai_env_and_cooldowns(monkeypatch):
         "GEMINI_FALLBACK_MODELS",
         "GEMINI_THINKING_LEVEL",
         "AI_TOTAL_TIMEOUT_SECONDS",
+        "GROQ_WHISPER_PROMPT",
+        "GROQ_WHISPER_LANGUAGE",
     ):
         monkeypatch.delenv(var, raising=False)
     yield
@@ -594,3 +596,151 @@ def test_receipt_and_brain_dump_endpoints_run_ai_in_threadpool():
     src = open(os.path.join(ROOT_DIR, "routers", "receipts.py"), encoding="utf-8").read()
     assert "await run_in_threadpool(\n            parse_receipt_with_gemini," in src
     assert "await run_in_threadpool(\n            parse_brain_dump_with_gemini," in src
+
+
+# ===================== Antigravity Round 2 additions =====================
+
+def test_gemini_receives_per_call_http_timeout_and_skips_when_budget_spent(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-secret-key")
+    monkeypatch.setenv("AI_TOTAL_TIMEOUT_SECONDS", "20")
+
+    seen_timeouts = []
+
+    class _OkGeminiModels:
+        def generate_content(self, model, contents, config):
+            seen_timeouts.append(config.http_options.timeout if config.http_options else None)
+            return type(
+                "Resp",
+                (),
+                {"parsed": None, "text": json_dumps_receipt("Shufersal", "חלב", 6.90)},
+            )()
+
+    monkeypatch.setattr(
+        gemini_service,
+        "_get_gemini_client",
+        lambda: type("Client", (), {"models": _OkGeminiModels()})(),
+    )
+    res = gemini_service.parse_receipt_with_gemini(b"jpg", "image/jpeg", {}, [])
+    assert res["provider_used"] == "gemini"
+    assert len(seen_timeouts) == 1
+    assert seen_timeouts[0] is not None and 1000 <= seen_timeouts[0] <= 20000
+
+    # When budget is already spent, Gemini is skipped with 0 calls
+    monkeypatch.setattr(ai_provider, "MIN_CALL_BUDGET_SECONDS", 10_000.0)
+    called_when_spent = []
+
+    class _NeverCalledGeminiModels:
+        def generate_content(self, model, contents, config):
+            called_when_spent.append(model)
+            raise AssertionError("Gemini should not be called when budget is already spent")
+
+    monkeypatch.setattr(
+        gemini_service,
+        "_get_gemini_client",
+        lambda: type("Client", (), {"models": _NeverCalledGeminiModels()})(),
+    )
+    with pytest.raises(ai_provider.AIRateLimitError) as exc_info:
+        gemini_service.parse_receipt_with_gemini(b"jpg", "image/jpeg", {}, [])
+    assert "too long" in str(exc_info.value)
+    assert called_when_spent == []
+
+
+def test_gemini_skips_fallback_model_when_budget_expires_mid_cascade(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-secret-key")
+    monkeypatch.setenv("AI_TOTAL_TIMEOUT_SECONDS", "20")
+    attempts = []
+
+    # First call succeeds in checking budget; after first 503 failure, simulate clock jump past deadline
+    real_monotonic = ai_provider.time.monotonic
+    base = real_monotonic()
+    clock_state = {"calls": 0}
+
+    def _advancing_monotonic():
+        clock_state["calls"] += 1
+        # Initial deadline & _run_gemini check + first model timeout check stay at base;
+        # once the first model fails and second model checks timeout, jump past deadline.
+        if len(attempts) >= 1:
+            return base + 25.0
+        return base
+
+    monkeypatch.setattr(ai_provider.time, "monotonic", _advancing_monotonic)
+
+    class _SlowPrimaryModels:
+        def generate_content(self, model, contents, config):
+            attempts.append(model)
+            raise genai_errors.ServerError(
+                503,
+                {"error": {"code": 503, "message": "high demand", "status": "UNAVAILABLE"}},
+            )
+
+    monkeypatch.setattr(
+        gemini_service,
+        "_get_gemini_client",
+        lambda: type("Client", (), {"models": _SlowPrimaryModels()})(),
+    )
+    with pytest.raises(ai_provider.AIRateLimitError) as exc_info:
+        gemini_service.parse_receipt_with_gemini(b"jpg", "image/jpeg", {}, [])
+    assert attempts == ["gemini-3.8-flash"]
+    assert "too long" in str(exc_info.value)
+
+
+def test_groq_whisper_sends_hebrew_prompt_and_optional_language(monkeypatch):
+    captured_data = []
+
+    class _CaptureClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, data=None, files=None, json=None):
+            captured_data.append(dict(data or {}))
+            return _FakeHTTPXResponse(200, json_body={"text": "קניתי חלב"})
+
+    monkeypatch.setattr(httpx, "Client", _CaptureClient)
+
+    # Default: includes Hebrew grocery prompt and omits language for mixed Hebrew/English auto-detect
+    text, _ = ai_provider._transcribe_audio_with_groq("k", b"abc", "audio/webm")
+    assert text == "קניתי חלב"
+    assert "חלב" in captured_data[-1]["prompt"]
+    assert "language" not in captured_data[-1]
+
+    # Explicit GROQ_WHISPER_LANGUAGE and disabled prompt
+    monkeypatch.setenv("GROQ_WHISPER_LANGUAGE", "he")
+    monkeypatch.setenv("GROQ_WHISPER_PROMPT", "off")
+    ai_provider._transcribe_audio_with_groq("k", b"abc", "audio/mp4")
+    assert captured_data[-1]["language"] == "he"
+    assert "prompt" not in captured_data[-1]
+
+
+def test_verify_supabase_row_counts_recovers_after_missing_table(tmp_path):
+    from sqlalchemy import create_engine, text as sa_text
+    from scripts.verify_supabase import _fetch_table_row_counts
+
+    db_file = tmp_path / "partial.db"
+    eng = create_engine(f"sqlite:///{db_file}")
+    try:
+        with eng.begin() as conn:
+            conn.execute(sa_text("CREATE TABLE plants (id INTEGER PRIMARY KEY, name TEXT)"))
+            conn.execute(sa_text("INSERT INTO plants (name) VALUES ('Basil'), ('Mint')"))
+            conn.execute(sa_text("CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT)"))
+
+        counts = _fetch_table_row_counts(eng, ["missing_table_xyz", "plants", "app_config"])
+        assert counts["missing_table_xyz"].startswith("<unavailable:")
+        assert counts["plants"] == "2"
+        assert counts["app_config"] == "0"
+    finally:
+        eng.dispose()
+
+
+def test_hub_html_uses_abort_timeout_on_ai_fetches():
+    html = open(os.path.join(ROOT_DIR, "templates", "hub.html"), encoding="utf-8").read()
+    assert "async function _fetchWithTimeout(" in html
+    assert "new AbortController()" in html
+    assert "95000" in html
+    assert "err.name === 'AbortError'" in html
+    assert "isScanningReceipt = false;" in html

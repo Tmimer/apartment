@@ -3,7 +3,7 @@ Copies every app table from one database to another (e.g. old Render Postgres ->
 
 Usage (PowerShell), URLs passed through env vars so passwords stay out of shell history args:
     $env:SOURCE_DATABASE_URL = "postgresql://...render.com/..."
-    $env:TARGET_DATABASE_URL = "postgresql://postgres.<ref>:<pw>@aws-0-eu-central-1.pooler.supabase.com:5432/postgres"
+    $env:TARGET_DATABASE_URL = "postgresql://postgres.<ref>:<pw>@aws-1-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=require"
     py scripts/copy_database.py            # dry run: row counts only
     py scripts/copy_database.py --apply    # create schema on target + copy rows + reset id sequences
 

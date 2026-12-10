@@ -18,6 +18,11 @@ DEFAULT_MISTRAL_TEXT_MODEL = "mistral-small-latest"
 DEFAULT_GROQ_VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"
 DEFAULT_GROQ_TEXT_MODEL = "llama-3.3-70b-versatile"
 DEFAULT_GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
+DEFAULT_GROQ_WHISPER_PROMPT = (
+    "חלב, ביצים, לחם, קוטג', גבינה, עגבניות שרי, מלפפון, אבוקדו, בצל, שום, "
+    "שמן זית, חזה עוף, סלמון, פסטה, אורז, נייר טואלט, שקיות אשפה, סבון כלים, "
+    "מבצע, הנחה, פיקדון, שופרסל, רמי לוי, וולט, קניתי, נגמר, שילמתי, שקל, Tamir, Mikush."
+)
 DEFAULT_OPENROUTER_MODEL = "google/gemini-2.5-flash"
 
 _RETRYABLE_STATUS_CODES = {404, 429, 500, 502, 503, 504}
@@ -155,6 +160,23 @@ def get_groq_text_model() -> str:
 
 def get_groq_whisper_model() -> str:
     return (os.getenv("GROQ_WHISPER_MODEL") or DEFAULT_GROQ_WHISPER_MODEL).strip() or DEFAULT_GROQ_WHISPER_MODEL
+
+
+def get_groq_whisper_prompt() -> str:
+    raw = os.getenv("GROQ_WHISPER_PROMPT")
+    if raw is None:
+        return DEFAULT_GROQ_WHISPER_PROMPT
+    cleaned = raw.strip()
+    if cleaned.lower() in ("", "none", "off", "false", "disabled"):
+        return ""
+    return cleaned
+
+
+def get_groq_whisper_language() -> str:
+    cleaned = (os.getenv("GROQ_WHISPER_LANGUAGE") or "").strip()
+    if cleaned.lower() in ("", "auto", "none", "off", "false", "disabled"):
+        return ""
+    return cleaned
 
 
 def get_openrouter_model() -> str:
@@ -526,11 +548,19 @@ def _transcribe_audio_with_groq(
     ext = _AUDIO_EXT_BY_MIME.get(mime, "webm")
     filename = f"brain_dump.{ext}"
 
+    form_data: Dict[str, str] = {"model": whisper_model, "response_format": "json"}
+    whisper_prompt = get_groq_whisper_prompt()
+    if whisper_prompt:
+        form_data["prompt"] = whisper_prompt
+    whisper_lang = get_groq_whisper_language()
+    if whisper_lang:
+        form_data["language"] = whisper_lang
+
     with httpx.Client(timeout=timeout) as client:
         resp = client.post(
             "https://api.groq.com/openai/v1/audio/transcriptions",
             headers={"Authorization": f"Bearer {api_key}"},
-            data={"model": whisper_model, "response_format": "json"},
+            data=form_data,
             files={"file": (filename, audio_bytes, mime or "audio/webm")},
         )
 
@@ -558,19 +588,29 @@ def _call_gemini_models(
     temperature: float,
     thinking_level: str,
     has_other_providers: bool,
-) -> Tuple[dict, str]:
+    timeout_fn: Optional[Callable[[], Optional[float]]] = None,
+) -> Optional[Tuple[dict, str]]:
     from google.genai import types
 
-    client = gemini_client_factory()
-    config = types.GenerateContentConfig(
-        response_mime_type="application/json",
-        response_schema=response_schema,
-        temperature=temperature,
-        thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
-    )
+    def _build_config(timeout_seconds: float) -> Any:
+        timeout_ms = max(1000, int(timeout_seconds * 1000))
+        return types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=response_schema,
+            temperature=temperature,
+            thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
+            http_options=types.HttpOptions(timeout=timeout_ms),
+        )
 
+    client = None
     last_exc: Optional[Exception] = None
     for idx, model_name in enumerate(candidate_models):
+        call_timeout = timeout_fn() if timeout_fn is not None else PER_CALL_TIMEOUT_SECONDS
+        if call_timeout is None:
+            break
+        if client is None:
+            client = gemini_client_factory()
+        config = _build_config(call_timeout)
         has_more_gemini = idx < len(candidate_models) - 1
         cooldown_key = f"gemini:{model_name}"
         try:
@@ -599,13 +639,19 @@ def _call_gemini_models(
             if has_other_providers and should_fallback_model(exc):
                 raise
             if _is_rate_limit_error(exc) and not has_more_gemini and not has_other_providers:
+                pre_retry_timeout = timeout_fn() if timeout_fn is not None else PER_CALL_TIMEOUT_SECONDS
+                if pre_retry_timeout is None:
+                    raise
                 # Single transient retry with brief jitter if Gemini is the only provider
                 time.sleep(1.2 + random.uniform(0.0, 0.8))
+                retry_timeout = timeout_fn() if timeout_fn is not None else PER_CALL_TIMEOUT_SECONDS
+                if retry_timeout is None:
+                    raise
                 try:
                     response = client.models.generate_content(
                         model=model_name,
                         contents=contents,
-                        config=config,
+                        config=_build_config(retry_timeout),
                     )
                     if getattr(response, "parsed", None):
                         parsed_obj = response.parsed
@@ -622,8 +668,9 @@ def _call_gemini_models(
                     raise retry_exc
             raise
 
-    assert last_exc is not None
-    raise last_exc
+    if last_exc is not None:
+        raise last_exc
+    return None
 
 
 def generate_structured_multimodal(
@@ -731,8 +778,11 @@ def generate_structured_multimodal(
         return min(PER_CALL_TIMEOUT_SECONDS, remaining)
 
     def _run_gemini() -> Optional[Tuple[dict, str, str]]:
-        nonlocal last_exc, saw_rate_limit
+        nonlocal last_exc, saw_rate_limit, budget_exhausted
         if not gemini_active_models or gemini_client_factory is None:
+            return None
+        if (deadline - time.monotonic()) < MIN_CALL_BUDGET_SECONDS:
+            budget_exhausted = True
             return None
         from google.genai import types
 
@@ -745,7 +795,7 @@ def generate_structured_multimodal(
 
         providers_tried.append("gemini")
         try:
-            data, model_used = _call_gemini_models(
+            gem_res = _call_gemini_models(
                 gemini_client_factory=gemini_client_factory,
                 candidate_models=gemini_active_models,
                 contents=contents,
@@ -753,13 +803,23 @@ def generate_structured_multimodal(
                 temperature=temperature,
                 thinking_level=gemini_thinking_level,
                 has_other_providers=has_non_gemini_fallback,
+                timeout_fn=_call_timeout,
             )
+            if gem_res is None:
+                return None
+            data, model_used = gem_res
             return data, "gemini", model_used
         except Exception as exc:
             last_exc = exc
             if _is_rate_limit_error(exc):
                 saw_rate_limit = True
             if not has_non_gemini_fallback:
+                if budget_exhausted and not _is_auth_error(exc):
+                    raise AIRateLimitError(
+                        "AI scanner took too long across providers. Please tap Retry.",
+                        providers_tried=providers_tried,
+                        retry_after_seconds=10,
+                    ) from exc
                 if _is_rate_limit_error(exc):
                     raise AIRateLimitError(
                         "AI scanner is momentarily busy (rate limit reached). Please wait a few seconds and tap Retry.",

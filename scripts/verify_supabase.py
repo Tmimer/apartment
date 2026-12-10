@@ -2,7 +2,7 @@ import argparse
 import os
 import sys
 import time
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
@@ -41,7 +41,7 @@ def analyze_supabase_url(raw_url: str) -> Dict[str, object]:
         warnings.append(
             "Host looks like Supabase's direct IPv6-only endpoint (db.*.supabase.co), "
             "which often fails on Render. Use the IPv4-compatible Session Pooler URI "
-            "(aws-0-<region>.pooler.supabase.com:5432) instead."
+            "(aws-1-eu-central-1.pooler.supabase.com:5432, or aws-0/aws-1 per project) instead."
         )
     if is_pooler and port == 6543:
         warnings.append(
@@ -59,6 +59,26 @@ def analyze_supabase_url(raw_url: str) -> Dict[str, object]:
         "is_pooler_host": is_pooler,
         "warnings": warnings,
     }
+
+
+def _fetch_table_row_counts(eng, table_names: List[str]) -> Dict[str, str]:
+    """Counts rows per table using an isolated connection/transaction so one missing table never aborts later queries."""
+    counts: Dict[str, str] = {}
+    for tbl in table_names:
+        try:
+            with eng.connect() as conn:
+                try:
+                    cnt = conn.execute(text(f'SELECT COUNT(*) FROM "{tbl}"')).scalar()
+                    counts[tbl] = str(cnt)
+                except Exception as exc:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+                    counts[tbl] = f"<unavailable: {type(exc).__name__}>"
+        except Exception as exc:
+            counts[tbl] = f"<unavailable: {type(exc).__name__}>"
+    return counts
 
 
 def verify_connection(raw_url: Optional[str] = None, init_schema: bool = True) -> int:
@@ -119,13 +139,9 @@ def verify_connection(raw_url: Optional[str] = None, init_schema: bool = True) -
         "app_config",
     ]
     print("\n[*] Table row counts:")
-    with eng.connect() as conn:
-        for tbl in table_names:
-            try:
-                cnt = conn.execute(text(f"SELECT COUNT(*) FROM {tbl}")).scalar()
-                print(f"  - {tbl}: {cnt}")
-            except Exception as exc:
-                print(f"  - {tbl}: <unavailable: {type(exc).__name__}>")
+    row_counts = _fetch_table_row_counts(eng, table_names)
+    for tbl in table_names:
+        print(f"  - {tbl}: {row_counts[tbl]}")
 
     return 0
 

@@ -28,6 +28,7 @@ from services.ai_provider import (
     GeminiAPIKeyMissingError,
     AIProviderNotConfiguredError,
     AIRateLimitError,
+    PER_CALL_TIMEOUT_SECONDS,
     get_ai_providers_status,
     should_fallback_model as _should_fallback_model,
     generate_structured_multimodal,
@@ -803,7 +804,11 @@ def _get_gemini_client():
             "GEMINI_API_KEY is not configured in .env. Add GEMINI_API_KEY=<your-key> to .env to enable AI scanning and Brain Dump."
         )
     from google import genai
-    return genai.Client(api_key=api_key)
+    from google.genai import types
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=int(PER_CALL_TIMEOUT_SECONDS * 1000)),
+    )
 
 
 _DEFAULT_GEMINI_CLIENT_FACTORY = _get_gemini_client

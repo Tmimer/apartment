@@ -8039,6 +8039,16 @@
       await _runBrainDumpFetch(JSON.stringify({ text }), false);
     }
 
+    async function _fetchWithTimeout(url, options = {}, timeoutMs = 95000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(url, { ...options, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
     async function _runBrainDumpFetch(body, isMultipart, options = {}) {
       const isVoiceAudio = Boolean(options.isVoiceAudio);
       const btn = document.getElementById('btn-brain-dump-submit');
@@ -8052,18 +8062,18 @@
       try {
         const headers = { 'X-Apartment-User': currentProfile };
         if (!isMultipart) headers['Content-Type'] = 'application/json';
-        let res = await fetch('/api/brain-dump', {
+        let res = await _fetchWithTimeout('/api/brain-dump', {
           method: 'POST',
           headers,
           body
-        });
+        }, 95000);
         let data = await res.json().catch(() => ({}));
         if (!res.ok && res.status === 400 && isMultipart && options.fallbackJsonPayload) {
-          res = await fetch('/api/brain-dump', {
+          res = await _fetchWithTimeout('/api/brain-dump', {
             method: 'POST',
             headers: { 'X-Apartment-User': currentProfile, 'Content-Type': 'application/json' },
             body: JSON.stringify(options.fallbackJsonPayload)
-          });
+          }, 95000);
           data = await res.json().catch(() => ({}));
         }
         if (!res.ok) {
@@ -8096,6 +8106,10 @@
         showToast(data.summary_message || 'Brain Dump executed!');
         await loadGroceries();
       } catch (err) {
+        if (err && err.name === 'AbortError') {
+          _showBrainDumpError('Brain Dump took too long — please tap Run or try again.');
+          return;
+        }
         if (isVoiceAudio && (navigator.onLine === false || err instanceof TypeError)) {
           _startWebSpeechFallback('Offline or server unreachable:');
           return;
@@ -8152,17 +8166,17 @@
         }
         formData.append('paid_by', paidBy);
 
-        let res = await fetch('/api/receipts/parse', {
+        let res = await _fetchWithTimeout('/api/receipts/parse', {
           method: 'POST',
           headers: { 'X-Apartment-User': currentProfile },
           body: formData
-        });
+        }, 95000);
         let data = await res.json().catch(() => ({}));
 
         // iOS Safari / multipart stream fallback: if multipart body had 0 bytes (HTTP 400),
         // automatically send the in-memory Base64 dataUrl via JSON.
         if (!res.ok && res.status === 400 && prepared.dataUrl) {
-          res = await fetch('/api/receipts/parse', {
+          res = await _fetchWithTimeout('/api/receipts/parse', {
             method: 'POST',
             headers: getAuthHeaders(),
             body: JSON.stringify({
@@ -8170,7 +8184,7 @@
               mime_type: prepared.mimeType || 'image/jpeg',
               paid_by: paidBy,
             })
-          });
+          }, 95000);
           data = await res.json().catch(() => ({}));
         }
 
@@ -8191,7 +8205,10 @@
         errEl.style.display = 'block';
         errEl.innerHTML = '';
         const msgSpan = document.createElement('span');
-        msgSpan.textContent = `⚠️ ${err.message || 'Receipt scan failed'}`;
+        const errText = (err && err.name === 'AbortError')
+          ? 'Receipt scan took too long — please tap Retry.'
+          : (err.message || 'Receipt scan failed');
+        msgSpan.textContent = `⚠️ ${errText}`;
         errEl.appendChild(msgSpan);
         if (lastSelectedReceiptFile) {
           const retryBtn = document.createElement('button');
@@ -8240,20 +8257,23 @@
       if (loadingEl) loadingEl.style.display = 'block';
       if (errEl) errEl.style.display = 'none';
       try {
-        const res = await fetch('/api/receipts/parse', {
+        const res = await _fetchWithTimeout('/api/receipts/parse', {
           method: 'POST',
           headers: getAuthHeaders(),
           body: JSON.stringify({
             receipt_text: rawText,
             paid_by: document.getElementById('receipt-paid-by').value || currentProfile
           })
-        });
+        }, 95000);
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.detail || 'Could not parse receipt text');
         currentReceiptReview = data;
         renderReceiptReview();
       } catch (err) {
-        if (errEl) { errEl.style.display = 'block'; errEl.innerText = `⚠️ ${err.message}`; }
+        const msg = (err && err.name === 'AbortError')
+          ? 'Receipt parsing took too long — please try again.'
+          : err.message;
+        if (errEl) { errEl.style.display = 'block'; errEl.innerText = `⚠️ ${msg}`; }
       } finally {
         if (loadingEl) loadingEl.style.display = 'none';
       }
