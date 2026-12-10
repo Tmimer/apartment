@@ -1,0 +1,455 @@
+import json as json_mod
+import os
+import sys
+
+import httpx
+import pytest
+from google.genai import errors as genai_errors
+from google.genai import types
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+
+from scripts.verify_supabase import analyze_supabase_url
+from services import ai_provider, gemini_service
+
+
+@pytest.fixture(autouse=True)
+def clean_ai_env_and_cooldowns(monkeypatch):
+    ai_provider.reset_provider_cooldowns()
+    for var in (
+        "GEMINI_API_KEY",
+        "MISTRAL_API_KEY",
+        "GROQ_API_KEY",
+        "OPENROUTER_API_KEY",
+        "AI_PROVIDER_ORDER",
+        "GEMINI_MODEL",
+        "GEMINI_FALLBACK_MODEL",
+        "GEMINI_FALLBACK_MODELS",
+        "GEMINI_THINKING_LEVEL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    yield
+    ai_provider.reset_provider_cooldowns()
+
+
+class _FakeHTTPXResponse:
+    def __init__(self, status_code: int, json_body=None, text: str = "", headers=None):
+        self.status_code = status_code
+        self._json_body = json_body
+        self.text = text or (json_mod.dumps(json_body) if json_body is not None else "")
+        self.headers = headers or {}
+
+    def json(self):
+        return self._json_body
+
+
+def test_gemini_429_fails_over_to_mistral_and_enriches_receipt(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-secret-key")
+    monkeypatch.setenv("MISTRAL_API_KEY", "mis-secret-key")
+
+    gemini_calls = []
+
+    class _RateLimitedGeminiModels:
+        def generate_content(self, model, contents, config):
+            gemini_calls.append(model)
+            raise genai_errors.ClientError(
+                429,
+                {"error": {"code": 429, "message": "Quota exceeded", "status": "RESOURCE_EXHAUSTED"}},
+            )
+
+    monkeypatch.setattr(
+        gemini_service,
+        "_get_gemini_client",
+        lambda: type("Client", (), {"models": _RateLimitedGeminiModels()})(),
+    )
+
+    mistral_calls = []
+
+    class _FakeHTTPXClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None, data=None, files=None):
+            mistral_calls.append({"url": url, "model": (json or {}).get("model")})
+            receipt_payload = {
+                "merchant_name": "Shufersal",
+                "receipt_type": "supermarket",
+                "currency": "ILS",
+                "items": [
+                    {
+                        "raw_name": "עגבניות שרי",
+                        "normalized_name": "cherry tomatoes",
+                        "quantity": 1.0,
+                        "unit": "pcs",
+                        "unit_price": 14.90,
+                        "gross_price": 14.90,
+                        "discount_amount": 0.0,
+                        "net_price": 14.90,
+                        "category": "Produce",
+                        "is_produce": True,
+                    },
+                    {
+                        "raw_name": "מבצע זוגות",
+                        "normalized_name": "מבצע זוגות",
+                        "gross_price": -2.90,
+                        "net_price": -2.90,
+                        "is_discount_row": True,
+                    },
+                ],
+            }
+            return _FakeHTTPXResponse(
+                200,
+                json_body={"choices": [{"message": {"content": f"```json\n{json_mod.dumps(receipt_payload)}\n```"}}]},
+            )
+
+    monkeypatch.setattr(httpx, "Client", _FakeHTTPXClient)
+
+    result = gemini_service.parse_receipt_with_gemini(b"jpg-bytes", "image/jpeg", {}, [])
+    assert gemini_calls == ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    assert len(mistral_calls) == 1
+    assert mistral_calls[0]["url"] == "https://api.mistral.ai/v1/chat/completions"
+    assert mistral_calls[0]["model"] == "ministral-14b-2512"
+    assert result["provider_used"] == "mistral"
+    assert result["model_used"] == "ministral-14b-2512"
+    assert result["parser_mode"] == "mistral"
+    assert len(result["items"]) == 1
+    assert result["items"][0]["split_rule"] == "MIKUSH_100"
+    assert result["items"][0]["discount_amount"] == 2.90
+    assert result["items"][0]["net_price"] == 12.00
+
+
+def test_gemini_and_mistral_429_fail_over_to_groq_vision(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-key")
+    monkeypatch.setenv("MISTRAL_API_KEY", "mis-key")
+    monkeypatch.setenv("GROQ_API_KEY", "groq-key")
+
+    class _RateLimitedGeminiModels:
+        def generate_content(self, model, contents, config):
+            raise genai_errors.ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}})
+
+    monkeypatch.setattr(
+        gemini_service,
+        "_get_gemini_client",
+        lambda: type("Client", (), {"models": _RateLimitedGeminiModels()})(),
+    )
+
+    called_urls = []
+
+    class _FakeHTTPXClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None, data=None, files=None):
+            called_urls.append(url)
+            if "mistral.ai" in url:
+                return _FakeHTTPXResponse(429, text="Rate limit exceeded", headers={"Retry-After": "45"})
+            return _FakeHTTPXResponse(
+                200,
+                json_body={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json_dumps_receipt("Rami Levy", "חלב 3%", 6.90),
+                            }
+                        }
+                    ]
+                },
+            )
+
+    monkeypatch.setattr(httpx, "Client", _FakeHTTPXClient)
+
+    result = gemini_service.parse_receipt_with_gemini(b"jpg-bytes", "image/jpeg", {}, [])
+    assert called_urls == [
+        "https://api.mistral.ai/v1/chat/completions",
+        "https://api.groq.com/openai/v1/chat/completions",
+    ]
+    assert result["provider_used"] == "groq"
+    assert result["model_used"] == ai_provider.DEFAULT_GROQ_VISION_MODEL
+    assert result["items"][0]["split_rule"] == "SHARED_50_50"
+
+
+def json_dumps_receipt(merchant: str, item_name: str, price: float) -> str:
+    return json_mod.dumps(
+        {
+            "merchant_name": merchant,
+            "receipt_type": "supermarket",
+            "currency": "ILS",
+            "items": [{"raw_name": item_name, "gross_price": price, "net_price": price}],
+        }
+    )
+
+
+def test_cooldown_circuit_breaker_skips_rate_limited_provider(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-key")
+    monkeypatch.setenv("MISTRAL_API_KEY", "mis-key")
+
+    gemini_calls = []
+
+    class _RateLimitedGeminiModels:
+        def generate_content(self, model, contents, config):
+            gemini_calls.append(model)
+            raise genai_errors.ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}})
+
+    monkeypatch.setattr(
+        gemini_service,
+        "_get_gemini_client",
+        lambda: type("Client", (), {"models": _RateLimitedGeminiModels()})(),
+    )
+
+    class _FakeHTTPXClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None, data=None, files=None):
+            return _FakeHTTPXResponse(
+                200,
+                json_body={"choices": [{"message": {"content": json_dumps_receipt("AM:PM", "לחם", 11.0)}}]},
+            )
+
+    monkeypatch.setattr(httpx, "Client", _FakeHTTPXClient)
+
+    # First call hits Gemini -> 429 -> fails over to Mistral
+    res1 = gemini_service.parse_receipt_with_gemini(b"jpg", "image/jpeg", {}, [])
+    assert res1["provider_used"] == "mistral"
+    assert len(gemini_calls) == 2
+
+    # Second call immediately skips Gemini while in cooldown (0 new Gemini calls)
+    gemini_calls.clear()
+    res2 = gemini_service.parse_receipt_with_gemini(b"jpg", "image/jpeg", {}, [])
+    assert res2["provider_used"] == "mistral"
+    assert gemini_calls == []
+
+    # After cooldown reset, Gemini is tried again
+    ai_provider.reset_provider_cooldowns()
+    res3 = gemini_service.parse_receipt_with_gemini(b"jpg", "image/jpeg", {}, [])
+    assert res3["provider_used"] == "mistral"
+    assert len(gemini_calls) == 2
+
+
+def test_voice_brain_dump_fails_over_to_groq_whisper_and_local_fallback(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-key")
+    monkeypatch.setenv("GROQ_API_KEY", "groq-key")
+
+    class _RateLimitedGeminiModels:
+        def generate_content(self, model, contents, config):
+            raise genai_errors.ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}})
+
+    monkeypatch.setattr(
+        gemini_service,
+        "_get_gemini_client",
+        lambda: type("Client", (), {"models": _RateLimitedGeminiModels()})(),
+    )
+
+    class _WhisperAndTextClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None, data=None, files=None):
+            if "/audio/transcriptions" in url:
+                return _FakeHTTPXResponse(200, json_body={"text": "קניתי חלב ב-12 ונגמר עגבניות שרי"})
+            bd_payload = {
+                "transcript": "קניתי חלב ב-12 ונגמר עגבניות שרי",
+                "items_to_add": [{"name": "עגבניות שרי", "category": "Produce"}],
+                "items_to_check_off": [{"name": "חלב"}],
+                "expenses_to_log": [{"description": "חלב", "amount": 12.0, "category": "Groceries"}],
+                "summary_message": "Checked חלב · Added עגבניות שרי · Logged ₪12",
+            }
+            return _FakeHTTPXResponse(200, json_body={"choices": [{"message": {"content": json_dumps_raw(bd_payload)}}]})
+
+    def json_dumps_raw(obj):
+        return json_mod.dumps(obj, ensure_ascii=False)
+
+    monkeypatch.setattr(httpx, "Client", _WhisperAndTextClient)
+
+    res = gemini_service.parse_brain_dump_with_gemini(
+        text_input=None,
+        image_bytes=None,
+        mime_type=None,
+        active_profile="Tamir",
+        active_grocery_items=[{"id": 7, "name": "חלב", "category": "Dairy/Eggs"}],
+        audio_bytes=b"webm-bytes",
+        audio_mime_type="audio/webm;codecs=opus",
+    )
+    assert res["provider_used"] == "groq"
+    assert res["transcript"] == "קניתי חלב ב-12 ונגמר עגבניות שרי"
+    assert res["items_to_add"][0]["default_split"] == "MIKUSH_100"
+    assert res["expenses_to_log"][0]["amount"] == 12.0
+
+    # Now simulate Whisper succeeding while text LLM returns 429 -> uses deterministic local parser on transcript!
+    ai_provider.reset_provider_cooldowns()
+
+    class _WhisperOnlyClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None, data=None, files=None):
+            if "/audio/transcriptions" in url:
+                return _FakeHTTPXResponse(200, json_body={"text": "out of avocados"})
+            return _FakeHTTPXResponse(429, text="Text model rate limited")
+
+    monkeypatch.setattr(httpx, "Client", _WhisperOnlyClient)
+
+    res_local = gemini_service.parse_brain_dump_with_gemini(
+        text_input=None,
+        image_bytes=None,
+        mime_type=None,
+        active_profile="Mikush",
+        active_grocery_items=[],
+        audio_bytes=b"m4a-bytes",
+        audio_mime_type="audio/mp4",
+    )
+    assert res_local["provider_used"] == "groq"
+    assert res_local["model_used"] == ai_provider.DEFAULT_GROQ_WHISPER_MODEL
+    assert res_local["parser_mode"] == "local_fallback"
+    assert res_local["items_to_add"][0]["name"] == "Avocados"
+    assert res_local["items_to_add"][0]["default_split"] == "MIKUSH_100"
+
+
+def test_backward_compatible_gemini_monkeypatch_and_503_and_401(monkeypatch):
+    # Even with GEMINI_API_KEY unset, monkeypatching _get_gemini_client still runs Gemini
+    calls = []
+
+    class _OverloadedPrimaryModels:
+        def generate_content(self, model, contents, config):
+            calls.append((model, config.thinking_config.thinking_level))
+            if model == "gemini-3.8-flash":
+                raise genai_errors.ServerError(
+                    503,
+                    {"error": {"code": 503, "message": "high demand", "status": "UNAVAILABLE"}},
+                )
+            return type(
+                "Resp",
+                (),
+                {"parsed": None, "text": json_dumps_receipt("Shufersal", "חלב 3%", 6.90)},
+            )()
+
+    monkeypatch.setattr(
+        gemini_service,
+        "_get_gemini_client",
+        lambda: type("Client", (), {"models": _OverloadedPrimaryModels()})(),
+    )
+    res = gemini_service.parse_receipt_with_gemini(b"jpg", "image/jpeg", {}, [])
+    assert res["model_used"] == "gemini-3.5-flash-lite"
+    assert res["parser_mode"] == "gemini"
+    assert calls == [
+        ("gemini-3.8-flash", types.ThinkingLevel.LOW),
+        ("gemini-3.5-flash-lite", types.ThinkingLevel.LOW),
+    ]
+
+    # 401 fails fast without trying fallback when Gemini is only provider
+    auth_calls = []
+
+    class _InvalidKeyModels:
+        def generate_content(self, model, contents, config):
+            auth_calls.append(model)
+            raise genai_errors.ClientError(401, {"error": {"code": 401, "status": "UNAUTHENTICATED"}})
+
+    monkeypatch.setattr(
+        gemini_service,
+        "_get_gemini_client",
+        lambda: type("Client", (), {"models": _InvalidKeyModels()})(),
+    )
+    with pytest.raises(genai_errors.ClientError):
+        gemini_service.parse_receipt_with_gemini(b"jpg", "image/jpeg", {}, [])
+    assert auth_calls == ["gemini-3.8-flash"]
+
+
+def test_all_providers_rate_limited_raises_clean_error_without_secrets(monkeypatch):
+    monkeypatch.setenv("MISTRAL_API_KEY", "MISTRAL_SUPER_SECRET_123")
+    monkeypatch.setenv("GROQ_API_KEY", "GROQ_SUPER_SECRET_456")
+
+    class _Always429Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None, data=None, files=None):
+            return _FakeHTTPXResponse(
+                429,
+                text="Too many requests for MISTRAL_SUPER_SECRET_123 GROQ_SUPER_SECRET_456",
+                headers={"Retry-After": "15"},
+            )
+
+    monkeypatch.setattr(httpx, "Client", _Always429Client)
+
+    with pytest.raises(ai_provider.AIRateLimitError) as exc_info:
+        gemini_service.parse_receipt_with_gemini(b"jpg", "image/jpeg", {}, [])
+
+    err = exc_info.value
+    assert err.providers_tried == ["mistral", "groq"]
+    assert err.retry_after_seconds == 15
+    assert "MISTRAL_SUPER_SECRET_123" not in str(err)
+    assert "GROQ_SUPER_SECRET_456" not in str(err)
+
+
+def test_missing_all_provider_keys_raises_compatible_error():
+    with pytest.raises(gemini_service.GeminiAPIKeyMissingError):
+        gemini_service.parse_receipt_with_gemini(b"jpg", "image/jpeg", {}, [])
+
+
+def test_get_ai_providers_status_never_leaks_keys(monkeypatch):
+    monkeypatch.setenv("MISTRAL_API_KEY", "secret-mistral-xyz")
+    monkeypatch.setenv("GROQ_API_KEY", "secret-groq-abc")
+    monkeypatch.setenv("AI_PROVIDER_ORDER", "mistral,groq,gemini")
+
+    status = gemini_service.get_ai_providers_status()
+    assert status["provider_order"] == ["mistral", "groq", "gemini"]
+    assert status["configured_providers"] == ["mistral", "groq"]
+    assert status["providers"]["mistral"]["configured"] is True
+    assert status["providers"]["gemini"]["configured"] is False
+    serialized = json_mod.dumps(status)
+    assert "secret-mistral" not in serialized
+    assert "secret-groq" not in serialized
+
+
+def test_analyze_supabase_url_warns_on_direct_ipv6_and_masks_password():
+    direct = analyze_supabase_url("postgresql://postgres:MY_SECRET_PW@db.abcdefg.supabase.co:5432/postgres")
+    assert direct["is_direct_ipv6_host"] is True
+    assert direct["is_pooler_host"] is False
+    assert "MY_SECRET_PW" not in direct["masked_url"]
+    assert len(direct["warnings"]) == 1
+
+    pooler = analyze_supabase_url(
+        "postgresql://postgres.abcdefg:MY_SECRET_PW@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=require"
+    )
+    assert pooler["is_direct_ipv6_host"] is False
+    assert pooler["is_pooler_host"] is True
+    assert pooler["warnings"] == []
+    assert "MY_SECRET_PW" not in pooler["masked_url"]

@@ -1,6 +1,7 @@
 import os
 from typing import Optional
 from sqlalchemy import create_engine, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -37,26 +38,51 @@ _load_env_file()
 db_connection_error = None
 
 
+def _normalize_database_url(raw_url: str) -> str:
+    """Strips surrounding whitespace/quotes and normalizes PostgreSQL driver schemes."""
+    url = (raw_url or "").strip().strip('"').strip("'")
+    if url.startswith("postgres://"):
+        url = url.replace("postgres://", "postgresql+psycopg2://", 1)
+    elif url.startswith("postgresql://") and not url.startswith("postgresql+"):
+        url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
+    return url
+
+
 def get_configured_engine(raw_url: Optional[str] = None):
     global db_connection_error
-    url = (raw_url or os.getenv("DATABASE_URL") or "").strip()
+    url = _normalize_database_url(raw_url or os.getenv("DATABASE_URL") or "")
     if url:
-        if url.startswith("postgres://"):
-            url = url.replace("postgres://", "postgresql+psycopg2://", 1)
-        elif url.startswith("postgresql://") and not url.startswith("postgresql+"):
-            url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
         try:
             if "postgresql" in url:
+                sa_url = make_url(url)
                 connect_args = {"connect_timeout": 10}
+                host = (sa_url.host or "").lower()
+                if (
+                    host not in ("", "localhost", "127.0.0.1", "::1")
+                    and "." in host
+                    and "sslmode" not in sa_url.query
+                ):
+                    connect_args["sslmode"] = "require"
+                eng = create_engine(
+                    url,
+                    pool_pre_ping=True,
+                    pool_size=3,
+                    max_overflow=5,
+                    pool_recycle=300,
+                    pool_timeout=15,
+                    connect_args=connect_args,
+                )
+                return eng
             elif url.startswith("sqlite"):
                 connect_args = {"check_same_thread": False}
+                eng = create_engine(url, pool_pre_ping=True, connect_args=connect_args)
+                return eng
             else:
-                connect_args = {}
-            eng = create_engine(url, pool_pre_ping=True, connect_args=connect_args)
-            return eng
+                eng = create_engine(url, pool_pre_ping=True)
+                return eng
         except Exception as e:
-            db_connection_error = str(e)
-            print(f"[!] Failed to configure PostgreSQL engine: {e}")
+            db_connection_error = type(e).__name__
+            print(f"[!] Failed to configure PostgreSQL engine ({db_connection_error})")
 
     # Fallback to local SQLite database
     sqlite_path = os.path.join(BASE_DIR, "plants_tracker.db")

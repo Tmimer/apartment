@@ -24,30 +24,19 @@ AISLE_TO_GROCERY_CATEGORY: Dict[str, str] = {
     "8_frozen": "Frozen",
 }
 
+from services.ai_provider import (
+    GeminiAPIKeyMissingError,
+    AIProviderNotConfiguredError,
+    AIRateLimitError,
+    get_ai_providers_status,
+    should_fallback_model as _should_fallback_model,
+    generate_structured_multimodal,
+)
+
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_GEMINI_THINKING_LEVEL = "LOW"
 _VALID_THINKING_LEVELS = {"MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"}
-_RETRYABLE_STATUS_CODES = {404, 429, 500, 502, 503, 504}
-_NON_RETRYABLE_STATUS_CODES = {400, 401, 403}
-_RETRYABLE_ERROR_MARKERS = (
-    "UNAVAILABLE",
-    "RESOURCE_EXHAUSTED",
-    "HIGH DEMAND",
-    "OVERLOADED",
-    "TRY AGAIN LATER",
-    "RATE LIMIT",
-    "TOO MANY REQUESTS",
-    "NOT_FOUND",
-    "TIMEOUT",
-    "TIMED OUT",
-)
-_NON_RETRYABLE_ERROR_MARKERS = (
-    "API_KEY_INVALID",
-    "API KEY NOT VALID",
-    "PERMISSION_DENIED",
-    "UNAUTHENTICATED",
-)
 
 GEMINI_MODEL = (os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL) or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
 
@@ -71,29 +60,27 @@ def get_gemini_fallback_model() -> str:
     return cleaned
 
 
+def get_gemini_candidate_models() -> List[str]:
+    """Returns ordered deduplicated Gemini models from primary + fallback + GEMINI_FALLBACK_MODELS."""
+    models: List[str] = [get_gemini_model()]
+    fb = get_gemini_fallback_model()
+    if fb and fb not in models:
+        models.append(fb)
+    extra_raw = (os.getenv("GEMINI_FALLBACK_MODELS") or "").strip()
+    if extra_raw:
+        for part in extra_raw.split(","):
+            m = part.strip()
+            if m and m not in models:
+                models.append(m)
+    return models
+
+
 def get_gemini_thinking_level() -> str:
     """Reads the Gemini thinking level dynamically from os.getenv('GEMINI_THINKING_LEVEL', 'LOW')."""
     raw = (os.getenv("GEMINI_THINKING_LEVEL", DEFAULT_GEMINI_THINKING_LEVEL) or "").strip().upper()
     if raw in _VALID_THINKING_LEVELS:
         return raw
     return DEFAULT_GEMINI_THINKING_LEVEL
-
-
-def _should_fallback_model(exc: Exception) -> bool:
-    """Returns True when an API failure reflects overload, high demand, rate limits, or unavailable model."""
-    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
-    status_text = str(getattr(exc, "status", "") or "").upper()
-    combined = f"{status_text} {str(exc).upper()}"
-
-    if any(marker in combined for marker in _NON_RETRYABLE_ERROR_MARKERS):
-        return False
-    if code in _NON_RETRYABLE_STATUS_CODES:
-        return False
-    if code in _RETRYABLE_STATUS_CODES:
-        return True
-    if any(marker in combined for marker in _RETRYABLE_ERROR_MARKERS):
-        return True
-    return isinstance(exc, (TimeoutError, ConnectionError))
 
 
 def _generate_structured_json(
@@ -105,12 +92,7 @@ def _generate_structured_json(
     """Calls Gemini with LOW thinking effort by default, falling back to Flash-Lite on high demand."""
     from google.genai import types
 
-    primary_model = get_gemini_model()
-    fallback_model = get_gemini_fallback_model()
-    candidate_models = [primary_model]
-    if fallback_model and fallback_model != primary_model:
-        candidate_models.append(fallback_model)
-
+    candidate_models = get_gemini_candidate_models()
     thinking_level = get_gemini_thinking_level()
     config = types.GenerateContentConfig(
         response_mime_type="application/json",
@@ -143,10 +125,6 @@ def _generate_structured_json(
 
     assert last_exc is not None
     raise last_exc
-
-
-class GeminiAPIKeyMissingError(Exception):
-    """Raised when GEMINI_API_KEY is missing or unconfigured in .env."""
 
 
 # ===================== PYDANTIC STRUCTURED OUTPUT SCHEMAS =====================
@@ -828,16 +806,16 @@ def _get_gemini_client():
     return genai.Client(api_key=api_key)
 
 
+_DEFAULT_GEMINI_CLIENT_FACTORY = _get_gemini_client
+
+
 def parse_receipt_with_gemini(
     image_bytes: bytes,
     mime_type: str,
     learned_rules_map: Dict[str, dict],
     active_grocery_items: List[dict],
 ) -> dict:
-    """Parses an Israeli supermarket receipt, Wolt order, or utility bill using Gemini (default gemini-3.8-flash)."""
-    client = _get_gemini_client()
-    from google.genai import types
-
+    """Parses an Israeli supermarket receipt, Wolt order, or utility bill across configured AI providers."""
     active_list_hint = json.dumps(
         [{"id": g["id"], "name": g["name"], "category": g["category"]} for g in active_grocery_items],
         ensure_ascii=False
@@ -874,14 +852,16 @@ Extract every item from the image into the required JSON schema carefully obeyin
    Use ONLY one of: {", ".join(GROCERY_CATEGORIES)}.
 """
 
-    data, model_used = _generate_structured_json(
-        client=client,
-        contents=[
-            types.Part.from_bytes(data=image_bytes, mime_type=mime_type or "image/jpeg"),
-            prompt,
-        ],
+    data, provider_used, model_used = generate_structured_multimodal(
+        prompt=prompt,
         response_schema=ParsedReceiptResponseSchema,
+        image_bytes=image_bytes,
+        image_mime_type=mime_type or "image/jpeg",
         temperature=0.1,
+        gemini_client_factory=_get_gemini_client,
+        default_gemini_client_factory=_DEFAULT_GEMINI_CLIENT_FACTORY,
+        gemini_models=get_gemini_candidate_models(),
+        gemini_thinking_level=get_gemini_thinking_level(),
     )
 
     enriched_items = process_and_enrich_receipt_items(
@@ -897,7 +877,8 @@ Extract every item from the image into the required JSON schema carefully obeyin
         "currency": data.get("currency") or "ILS",
         "printed_total": data.get("printed_total"),
         "items": enriched_items,
-        "parser_mode": "gemini",
+        "parser_mode": provider_used,
+        "provider_used": provider_used,
         "model_used": model_used,
     }
 
@@ -1281,9 +1262,6 @@ def parse_brain_dump_with_gemini(
     audio_mime_type: Optional[str] = None,
 ) -> dict:
     """Parses text, handwritten list photos, or voice audio (Hebrew/English/mixed) into multi-intent actions."""
-    client = _get_gemini_client()
-    from google.genai import types
-
     img_mime = normalize_media_mime(mime_type) if mime_type else ""
     if image_bytes and not audio_bytes and img_mime.startswith("audio/"):
         audio_bytes = image_bytes
@@ -1326,18 +1304,23 @@ Analyze the user's input (spoken voice recording, typed text, or handwritten sho
 User input text: {text_input or media_hint}
 """
 
-    contents: List[Any] = []
-    if audio_bytes:
-        contents.append(types.Part.from_bytes(data=audio_bytes, mime_type=aud_mime or "audio/webm"))
-    if image_bytes:
-        contents.append(types.Part.from_bytes(data=image_bytes, mime_type=img_mime or "image/jpeg"))
-    contents.append(prompt)
-
-    data, model_used = _generate_structured_json(
-        client=client,
-        contents=contents,
+    data, provider_used, model_used = generate_structured_multimodal(
+        prompt=prompt,
         response_schema=BrainDumpResponseSchema,
+        image_bytes=image_bytes,
+        image_mime_type=img_mime or "image/jpeg",
+        audio_bytes=audio_bytes,
+        audio_mime_type=aud_mime or "audio/webm",
         temperature=0.1,
+        gemini_client_factory=_get_gemini_client,
+        default_gemini_client_factory=_DEFAULT_GEMINI_CLIENT_FACTORY,
+        gemini_models=get_gemini_candidate_models(),
+        gemini_thinking_level=get_gemini_thinking_level(),
+        local_text_fallback_fn=lambda tr: parse_brain_dump_locally(
+            text_input=tr,
+            active_profile=active_profile,
+            active_grocery_items=active_grocery_items,
+        ),
     )
 
     # Normalize categories, default_split, and typical_depletion_days via deterministic classifier
@@ -1349,6 +1332,8 @@ User input text: {text_input or media_hint}
 
     transcript_val = (data.get("transcript") or text_input or "").strip()
     data["transcript"] = transcript_val or None
-    data["parser_mode"] = "gemini"
+    if not data.get("parser_mode"):
+        data["parser_mode"] = provider_used
+    data["provider_used"] = provider_used
     data["model_used"] = model_used
     return data

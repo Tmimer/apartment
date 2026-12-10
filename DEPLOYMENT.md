@@ -7,17 +7,16 @@ This guide walks you through deploying the **Plant Watering & Consumption Veloci
 ## 1. Supabase Database Setup
 
 1. **Sign in / Sign up**: Go to [supabase.com](https://supabase.com) and create or open a project.
-2. **Retrieve Connection String**:
-   - In your Supabase dashboard, click **Project Settings** (gear icon) → **Database**.
-   - Under **Connection string**, select **URI** (or **Session Pooler / Transaction Pooler**).
+2. **Retrieve Connection String (Session Pooler)**:
+   - In your Supabase dashboard, click **Connect** (or **Project Settings** → **Database**).
+   - Select **Session Pooler** (IPv4-compatible for Render; port `5432`, or Transaction Pooler port `6543`) — **do not** use the direct `db.<project-ref>.supabase.co` URI on Render since it is IPv6-only.
    - The connection string looks like:
      ```
-     postgresql://postgres.[project-ref]:[YOUR-PASSWORD]@aws-0-[region].pooler.supabase.com:6543/postgres
+     postgresql://postgres.[project-ref]:[YOUR-PASSWORD]@aws-0-[region].pooler.supabase.com:5432/postgres?sslmode=require
      ```
-     *(Or direct connection port `5432`)*
-   - Replace `[YOUR-PASSWORD]` with your actual Supabase database password.
+   - Replace `[YOUR-PASSWORD]` with your actual Supabase database password (note: `database.py` also enforces `sslmode=require` automatically for remote hosts).
 3. **Automatic Table Creation**:
-   - You **do not** need to manually run any SQL scripts! When the application boots, SQLAlchemy executes `Base.metadata.create_all()`, automatically creating the `plants` and `watering_logs` tables and seeding initial starter plants if empty.
+   - You **do not** need to manually run any SQL scripts! When the application boots, SQLAlchemy executes `Base.metadata.create_all()`, automatically creating all tables (`plants`, `watering_logs`, `app_config`, `grocery_items`, `meals`, etc.) and seeding initial starter data if empty.
 
 ---
 
@@ -26,8 +25,8 @@ This guide walks you through deploying the **Plant Watering & Consumption Veloci
 ### Option A: Using `render.yaml` (Blueprint)
 1. Push your repository to GitHub or GitLab.
 2. In [render.com](https://dashboard.render.com), click **New +** → **Blueprint**.
-3. Select your repository. Render will automatically detect `render.yaml`.
-4. In the environment variable prompt, paste your Supabase connection string for `DATABASE_URL`.
+3. Select your repository. Render will automatically detect `render.yaml` (configured with `DATABASE_URL` `sync: false` so it never provisions an expiring free Render Postgres database).
+4. In the environment variable prompt (or **Environment** tab of the web service), paste your Supabase **Session Pooler** connection string for `DATABASE_URL`.
 5. Click **Apply**. Render will install `requirements.txt` and launch the service!
 
 ### Option B: Manual Web Service Creation
@@ -38,10 +37,36 @@ This guide walks you through deploying the **Plant Watering & Consumption Veloci
    - **Build Command**: `pip install -r requirements.txt`
    - **Start Command**: `uvicorn plants_app:app --host 0.0.0.0 --port $PORT`
 4. In the **Environment Variables** tab, add:
-   - `DATABASE_URL` = `postgresql://postgres.[project-ref]:[YOUR-PASSWORD]@aws-0-[region].pooler.supabase.com:6543/postgres`
+   - `DATABASE_URL` = `postgresql://postgres.[project-ref]:[YOUR-PASSWORD]@aws-0-[region].pooler.supabase.com:5432/postgres?sslmode=require`
 5. Click **Deploy Web Service**.
 
-> **Note on URL schemes**: If your connection string starts with `postgres://`, `plants_app.py` automatically normalizes it to `postgresql://` so SQLAlchemy and `psycopg2` connect cleanly without error.
+> **Note on URL schemes**: `database.py` automatically normalizes `postgres://` and `postgresql://` to `postgresql+psycopg2://` and enforces `sslmode=require` for remote hosts.
+
+---
+
+## 3. Uptime & Keep-Alive (Render + Supabase)
+
+Supabase Free projects pause after **7 days** without real database activity, and Render Free web services spin down after **15 minutes** of inactivity (taking ~30–50 seconds to cold-start):
+
+- **Built-in GitHub Actions workflow**: [.github/workflows/keep-alive.yml](.github/workflows/keep-alive.yml) pings `/health` twice daily (`06:00` and `18:00` UTC) with a 90s timeout and retries. Each `/health` hit runs `SELECT 1` and periodically updates `last_keepalive_ping` in `app_config`, keeping Supabase active and alerting you if the database disconnects.
+- **External cronjob / UptimeRobot settings**:
+  - **URL**: `https://tmimer-plants.onrender.com/health`
+  - **Method**: `GET` or `HEAD`
+  - **Timeout**: **≥ 60 seconds** (shorter timeouts like 10s or 30s will false-fail during Render cold starts)
+  - **Schedule**: Every **10–14 minutes** to keep Render warm, or **once daily** if you only want to prevent Supabase from pausing.
+
+---
+
+## 4. Multi-Provider AI Setup (Avoiding 429 Rate Limits)
+
+Receipt photo scanning and Brain Dump automatically fail over across configured providers in `AI_PROVIDER_ORDER` (`gemini,mistral,groq,openrouter`) with a per-model cooldown circuit-breaker:
+
+1. **Gemini** (`GEMINI_API_KEY`): Primary multimodal model (`gemini-3.8-flash` → `gemini-3.5-flash-lite`).
+2. **Mistral AI** (`MISTRAL_API_KEY`, free Experiment tier, phone verification only): ~60 RPM with native Vision (`ministral-14b-2512`). Great primary or backup for Israeli receipt photos.
+3. **Groq** (`GROQ_API_KEY`, free tier, no card): Fast `whisper-large-v3-turbo` transcription for Hebrew/English Brain Dump voice + `meta-llama/llama-4-scout-17b-16e-instruct` vision backup.
+4. **OpenRouter** (`OPENROUTER_API_KEY`, optional): Universal OpenAI-compatible backup.
+
+Add any of `MISTRAL_API_KEY`, `GROQ_API_KEY`, or `OPENROUTER_API_KEY` in Render Dashboard → **Environment** to activate automatic failover (or set `AI_PROVIDER_ORDER=mistral,gemini,groq` to try Mistral first).
 
 ---
 

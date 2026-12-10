@@ -3832,6 +3832,7 @@
     let groceryItems = [];
     let lastGroceryUpdate = null;
     let groceryPollInterval = null;
+    let isPollingGroceries = false;
     let autocompleteTimeout = null;
 
     function startGroceryPolling() {
@@ -3840,7 +3841,7 @@
         if (document.visibilityState === 'visible' && currentTab === 'groceries') {
           pollGrocerySync();
         }
-      }, 4000);
+      }, 5000);
     }
 
     // Visibility listener: pause when minimized, sync immediately when tab becomes visible
@@ -3854,11 +3855,13 @@
     });
 
     async function pollGrocerySync() {
-      if (!lastGroceryUpdate) {
-        loadGroceries();
-        return;
-      }
+      if (isPollingGroceries) return;
+      isPollingGroceries = true;
       try {
+        if (!lastGroceryUpdate) {
+          await loadGroceries();
+          return;
+        }
         const url = `/groceries/api/sync?since=${encodeURIComponent(lastGroceryUpdate)}`;
         const res = await fetch(url, { headers: getAuthHeaders() });
         if (!res.ok) return;
@@ -3871,6 +3874,8 @@
         }
       } catch (err) {
         // Silent network retry on polling
+      } finally {
+        isPollingGroceries = false;
       }
     }
 
@@ -8061,10 +8066,13 @@
           data = await res.json().catch(() => ({}));
         }
         if (!res.ok) {
-          if (isVoiceAudio && data && data.error_code === 'GEMINI_API_KEY_MISSING') {
+          if (isVoiceAudio && data && (data.error_code === 'GEMINI_API_KEY_MISSING' || data.error_code === 'AI_RATE_LIMITED')) {
             brainDumpPreferSpeechFallback = true;
-            showToast('GEMINI_API_KEY not configured — falling back to browser Speech Recognition.');
-            _startWebSpeechFallback('GEMINI_API_KEY missing in .env.');
+            const msg = data.error_code === 'AI_RATE_LIMITED'
+              ? 'AI voice busy — falling back to browser Speech Recognition.'
+              : 'No AI voice key configured — falling back to browser Speech Recognition.';
+            showToast(msg);
+            _startWebSpeechFallback(msg);
             return;
           }
           throw new Error(data.detail || `Brain Dump failed (HTTP ${res.status})`);
@@ -8170,15 +8178,37 @@
         currentReceiptReview = data;
         if (statusEl) {
           statusEl.style.display = 'block';
-          statusEl.innerText = `✓ Scanned ${file.name || 'photo'} (${(data.items || []).length} item${(data.items || []).length === 1 ? '' : 's'})`;
+          const count = (data.items || []).length;
+          const providerLabel = data.provider_used
+            ? ` via ${data.provider_used}${data.model_used ? ` (${data.model_used})` : ''}`
+            : '';
+          statusEl.innerText = `✓ Scanned ${file.name || 'photo'}${providerLabel} (${count} item${count === 1 ? '' : 's'})`;
         }
         renderReceiptReview();
       } catch (err) {
         errEl.style.display = 'block';
-        errEl.innerText = `⚠️ ${err.message}`;
+        errEl.innerHTML = '';
+        const msgSpan = document.createElement('span');
+        msgSpan.textContent = `⚠️ ${err.message || 'Receipt scan failed'}`;
+        errEl.appendChild(msgSpan);
+        if (lastSelectedReceiptFile) {
+          const retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'btn btn-ghost btn-sm';
+          retryBtn.style.marginLeft = '8px';
+          retryBtn.textContent = '🔄 Retry Scan';
+          retryBtn.onclick = retryLastReceiptScan;
+          errEl.appendChild(retryBtn);
+        }
         if (statusEl) statusEl.style.display = 'none';
       } finally {
         loadingEl.style.display = 'none';
+      }
+    }
+
+    function retryLastReceiptScan() {
+      if (lastSelectedReceiptFile) {
+        _parseReceiptFromFile(lastSelectedReceiptFile);
       }
     }
 

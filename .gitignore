@@ -17,3 +17,6 @@ stockfish*
 
 # Secrets & local config
 .env
+
+# Dual-agent Claude review handoff notes
+CLAUDE_REVIEW.md

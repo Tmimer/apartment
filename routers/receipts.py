@@ -16,6 +16,8 @@ from routers.ledger import compute_ledger_balance
 from security import require_auth_api, get_active_profile
 from services.gemini_service import (
     GeminiAPIKeyMissingError,
+    AIRateLimitError,
+    get_ai_providers_status,
     classify_grocery_metadata,
     normalize_item_key,
     infer_grocery_category,
@@ -30,6 +32,12 @@ from services.gemini_service import (
 )
 
 receipts_router = APIRouter(tags=["receipts"])
+
+
+@receipts_router.get("/api/ai/status", dependencies=[Depends(require_auth_api)])
+def ai_providers_status():
+    """Returns configured AI providers, capabilities, and active cooldowns (no secrets)."""
+    return {"status": "ok", **get_ai_providers_status()}
 
 
 # ===================== PYDANTIC SCHEMAS =====================
@@ -257,13 +265,27 @@ async def parse_receipt_endpoint(
                 "detail": str(e),
             },
         )
+    except AIRateLimitError as e:
+        return JSONResponse(
+            status_code=429,
+            content={
+                "status": "error",
+                "error_code": "AI_RATE_LIMITED",
+                "detail": str(e),
+                "retry_after_seconds": e.retry_after_seconds,
+                "providers_tried": e.providers_tried,
+            },
+        )
     except Exception as e:
+        err_msg = str(e).strip()
+        if len(err_msg) > 220:
+            err_msg = err_msg[:220] + "..."
         return JSONResponse(
             status_code=502,
             content={
                 "status": "error",
                 "error_code": "GEMINI_PARSE_FAILED",
-                "detail": f"Could not parse receipt image: {str(e)}",
+                "detail": f"Could not parse receipt image ({type(e).__name__}): {err_msg}",
             },
         )
 
@@ -591,7 +613,7 @@ async def execute_brain_dump(
                     "detail": str(e),
                 },
             )
-    except Exception as e:
+    except AIRateLimitError as e:
         if input_text and input_text.strip():
             intents = parse_brain_dump_locally(
                 text_input=input_text.strip(),
@@ -600,11 +622,32 @@ async def execute_brain_dump(
             )
         else:
             return JSONResponse(
+                status_code=429,
+                content={
+                    "status": "error",
+                    "error_code": "AI_RATE_LIMITED",
+                    "detail": str(e),
+                    "retry_after_seconds": e.retry_after_seconds,
+                    "providers_tried": e.providers_tried,
+                },
+            )
+    except Exception as e:
+        if input_text and input_text.strip():
+            intents = parse_brain_dump_locally(
+                text_input=input_text.strip(),
+                active_profile=active_user,
+                active_grocery_items=active_groceries,
+            )
+        else:
+            err_msg = str(e).strip()
+            if len(err_msg) > 220:
+                err_msg = err_msg[:220] + "..."
+            return JSONResponse(
                 status_code=502,
                 content={
                     "status": "error",
                     "error_code": "GEMINI_PARSE_FAILED",
-                    "detail": f"Brain Dump AI error: {str(e)}",
+                    "detail": f"Brain Dump AI error ({type(e).__name__}): {err_msg}",
                 },
             )
 
@@ -756,6 +799,7 @@ async def execute_brain_dump(
     return {
         "status": "ok",
         "parser_mode": intents.get("parser_mode", "gemini"),
+        "provider_used": intents.get("provider_used"),
         "model_used": intents.get("model_used"),
         "transcript": intents.get("transcript") or (input_text.strip() if input_text else None),
         "checked_off": checked_off,
