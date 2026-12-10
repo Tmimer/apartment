@@ -8077,6 +8077,10 @@
           data = await res.json().catch(() => ({}));
         }
         if (!res.ok) {
+          if (isVoiceAudio && res.status === 422 && data && data.error_code === 'NO_SPEECH_DETECTED') {
+            _showBrainDumpError(data.detail || "Didn't catch that — try again closer to the mic");
+            return;
+          }
           if (isVoiceAudio && data && (data.error_code === 'GEMINI_API_KEY_MISSING' || data.error_code === 'AI_RATE_LIMITED')) {
             brainDumpPreferSpeechFallback = true;
             const msg = data.error_code === 'AI_RATE_LIMITED'

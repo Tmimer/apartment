@@ -111,6 +111,10 @@ class AIRateLimitError(Exception):
         self.retry_after_seconds = retry_after_seconds
 
 
+class AINoSpeechDetectedError(ValueError):
+    """Raised when voice audio contains no recognizable speech (empty or prompt-echo transcript)."""
+
+
 class _ProviderHTTPError(Exception):
     def __init__(self, provider: str, status_code: int, message: str, retry_after: Optional[float] = None):
         super().__init__(message)
@@ -608,10 +612,10 @@ def _transcribe_audio_with_groq(
     data = resp.json()
     transcript = (data.get("text") or "").strip()
     if not transcript:
-        raise ValueError("Groq Whisper returned an empty transcript")
+        raise AINoSpeechDetectedError("Groq Whisper returned an empty transcript")
     if "prompt" in form_data and _is_prompt_echo(transcript, form_data["prompt"]):
         # Whisper hallucinates its prompt on silent/very short audio; never turn that into groceries
-        raise ValueError("Groq Whisper echoed the vocabulary hint (likely silent audio)")
+        raise AINoSpeechDetectedError("Groq Whisper echoed the vocabulary hint (likely silent audio)")
     return transcript, whisper_model
 
 
@@ -995,6 +999,9 @@ def generate_structured_multimodal(
         if budget_exhausted:
             print("[!] AI failover budget exhausted; stopping cascade.")
             break
+
+    if isinstance(last_exc, AINoSpeechDetectedError):
+        raise last_exc
 
     if budget_exhausted and last_exc is None:
         raise AIRateLimitError(

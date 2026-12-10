@@ -28,6 +28,7 @@ from services.ai_provider import (
     GeminiAPIKeyMissingError,
     AIProviderNotConfiguredError,
     AIRateLimitError,
+    AINoSpeechDetectedError,
     PER_CALL_TIMEOUT_SECONDS,
     get_ai_providers_status,
     should_fallback_model as _should_fallback_model,

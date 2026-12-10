@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
-from database import get_db
+from database import get_db, utc_now
 from models.groceries import GroceryItem, GROCERY_CATEGORIES
 from models.ledger import LearnedItemRule, ReceiptScan, LedgerTransaction
 from routers.groceries import record_purchase_event
@@ -18,6 +18,7 @@ from security import require_auth_api, get_active_profile
 from services.gemini_service import (
     GeminiAPIKeyMissingError,
     AIRateLimitError,
+    AINoSpeechDetectedError,
     get_ai_providers_status,
     classify_grocery_metadata,
     normalize_item_key,
@@ -105,7 +106,7 @@ def _upsert_learned_rule(
     if not norm or split_rule not in ("SHARED_50_50", "MIKUSH_100", "TAMIR_100"):
         return None
 
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     existing = db.query(LearnedItemRule).filter(LearnedItemRule.normalized_name == norm).first()
     if existing:
         existing.split_rule = split_rule
@@ -268,6 +269,22 @@ async def parse_receipt_endpoint(
                 "detail": str(e),
             },
         )
+    except AINoSpeechDetectedError:
+        if input_text and input_text.strip():
+            intents = parse_brain_dump_locally(
+                text_input=input_text.strip(),
+                active_profile=active_user,
+                active_grocery_items=active_groceries,
+            )
+        else:
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "status": "error",
+                    "error_code": "NO_SPEECH_DETECTED",
+                    "detail": "Didn't catch that — try again closer to the mic.",
+                },
+            )
     except AIRateLimitError as e:
         return JSONResponse(
             status_code=429,
@@ -393,7 +410,7 @@ def commit_reviewed_receipt(
     4. Logs non-deposit items to grocery_purchase_history for Depletion Radar.
     """
     active_user = get_active_profile(request)
-    now = datetime.datetime.utcnow()
+    now = utc_now()
 
     # Load existing learned rules so non-flipped items respect rules, while user-flipped items override
     learned_rules_map = _load_learned_rules_map(db)
@@ -617,6 +634,22 @@ async def execute_brain_dump(
                     "detail": str(e),
                 },
             )
+    except AINoSpeechDetectedError:
+        if input_text and input_text.strip():
+            intents = parse_brain_dump_locally(
+                text_input=input_text.strip(),
+                active_profile=active_user,
+                active_grocery_items=active_groceries,
+            )
+        else:
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "status": "error",
+                    "error_code": "NO_SPEECH_DETECTED",
+                    "detail": "Didn't catch that — try again closer to the mic.",
+                },
+            )
     except AIRateLimitError as e:
         if input_text and input_text.strip():
             intents = parse_brain_dump_locally(
@@ -655,7 +688,7 @@ async def execute_brain_dump(
                 },
             )
 
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     active_rows = db.query(GroceryItem).filter(GroceryItem.is_checked == False).all()
 
     checked_off: List[str] = []

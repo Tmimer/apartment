@@ -1,3 +1,4 @@
+import datetime
 import os
 from typing import Optional
 from sqlalchemy import create_engine, event
@@ -102,6 +103,11 @@ def get_configured_engine(raw_url: Optional[str] = None):
 engine = get_configured_engine()
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
+
+
+def utc_now() -> datetime.datetime:
+    """Returns current UTC time as a naive datetime matching DateTime DB columns."""
+    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
 
 def get_db():

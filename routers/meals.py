@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
-from database import get_db
+from database import get_db, utc_now
 from models.meals import Meal, MealIngredient, MealPlan, FridgeItem
 from models.groceries import GroceryItem, GROCERY_CATEGORIES
 from security import require_auth_api, get_active_profile
@@ -106,7 +106,7 @@ def ensure_starter_meals(db: Session):
                 notes=m["notes"],
                 prep_time_min=m["prep_time_min"],
                 created_by="Tamir",
-                created_at=datetime.datetime.utcnow()
+                created_at=utc_now()
             )
             db.add(meal)
             db.commit()
@@ -159,7 +159,7 @@ def list_saved_meals(db: Session = Depends(get_db)):
 def create_meal(payload: MealCreatePayload, request: Request, db: Session = Depends(get_db)):
     """Creates a new meal and saves its structured ingredients."""
     active_user = payload.created_by or get_active_profile(request)
-    now = datetime.datetime.utcnow()
+    now = utc_now()
 
     meal = Meal(
         title=payload.title.strip(),
@@ -285,7 +285,7 @@ def set_day_meal(day_of_week: str, payload: MealPlanUpdatePayload, db: Session =
     if day_of_week not in DAYS_OF_WEEK:
         raise HTTPException(status_code=400, detail="Invalid day of week")
 
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     plan_entry = db.query(MealPlan).filter(MealPlan.day_of_week == day_of_week).first()
 
     if not plan_entry:
@@ -344,7 +344,7 @@ def export_week_ingredients_to_groceries(request: Request, db: Session = Depends
     - Merges with existing unchecked grocery items
     """
     active_user = get_active_profile(request)
-    now = datetime.datetime.utcnow()
+    now = utc_now()
 
     # 1. Fetch weekly plan entries that have meals assigned
     plans = (
@@ -531,7 +531,7 @@ def push_meal_ingredients_to_cart(
         raise HTTPException(status_code=404, detail="Meal not found")
 
     active_user = get_active_profile(request)
-    now = datetime.datetime.utcnow()
+    now = utc_now()
 
     excluded_set = set(payload.excluded_ingredient_ids or [])
     included_set = set(payload.ingredient_ids) if payload.ingredient_ids is not None else None
@@ -678,7 +678,7 @@ def get_fridge_items(db: Session = Depends(get_db)):
     - Day 3+ — Eat Soon! [Urgent]
     """
     items = db.query(FridgeItem).order_by(FridgeItem.cooked_at.desc()).all()
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     res = []
     for item in items:
         cooked = item.cooked_at or now
@@ -713,7 +713,7 @@ def get_fridge_items(db: Session = Depends(get_db)):
 def add_fridge_item(payload: FridgeItemCreatePayload, request: Request, db: Session = Depends(get_db)):
     """Adds a new leftover or prepped meal to the fridge."""
     active_user = get_active_profile(request)
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     item = FridgeItem(
         name=payload.name.strip(),
         portions_note=payload.portions_note.strip() if payload.portions_note else None,

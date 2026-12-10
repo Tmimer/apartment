@@ -792,3 +792,41 @@ def test_prompt_echo_detector_keeps_real_speech():
     assert not ai_provider._is_prompt_echo("צריך לקנות חלב ביצים לחם וקוטג' למחר", prompt)
     assert not ai_provider._is_prompt_echo("חלב ביצים", prompt)
     assert ai_provider._is_prompt_echo("שמן זית, חזה עוף, סלמון, פסטה, אורז", prompt)
+
+
+# ===================== Antigravity Round 3 additions =====================
+
+def test_no_speech_detected_raises_dedicated_error_after_gemini_failover(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-key")
+    monkeypatch.setenv("GROQ_API_KEY", "groq-key")
+
+    class _RateLimitedGeminiModels:
+        def generate_content(self, model, contents, config):
+            raise genai_errors.ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}})
+
+    monkeypatch.setattr(
+        gemini_service,
+        "_get_gemini_client",
+        lambda: type("Client", (), {"models": _RateLimitedGeminiModels()})(),
+    )
+
+    calls = []
+    responses = [_FakeHTTPXResponse(200, json_body={"text": "   "})]
+    monkeypatch.setattr(httpx, "Client", _whisper_client_factory(responses, calls))
+
+    with pytest.raises(ai_provider.AINoSpeechDetectedError):
+        gemini_service.parse_brain_dump_with_gemini(
+            text_input=None,
+            image_bytes=None,
+            mime_type=None,
+            active_profile="Tamir",
+            active_grocery_items=[],
+            audio_bytes=b"silent-webm",
+            audio_mime_type="audio/webm",
+        )
+
+
+def test_hub_html_handles_422_no_speech_without_webspeech_fallback():
+    html = open(os.path.join(ROOT_DIR, "templates", "hub.html"), encoding="utf-8").read()
+    assert "data.error_code === 'NO_SPEECH_DETECTED'" in html
+    assert "Didn't catch that — try again closer to the mic" in html

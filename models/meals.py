@@ -1,7 +1,6 @@
-import datetime
 from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, ForeignKey, Text
 from sqlalchemy.orm import relationship
-from database import Base
+from database import Base, utc_now
 
 
 class Meal(Base):
@@ -12,7 +11,7 @@ class Meal(Base):
     notes = Column(Text, nullable=True)
     prep_time_min = Column(Integer, nullable=True)
     created_by = Column(String(50), nullable=False, default="Tamir")
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
 
     ingredients = relationship(
         "MealIngredient",
@@ -46,7 +45,7 @@ class MealPlan(Base):
     is_leftovers = Column(Boolean, nullable=False, default=False)
     is_double_batch = Column(Boolean, nullable=False, default=False)
     notes = Column(Text, nullable=True)
-    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
     meal = relationship("Meal", back_populates="meal_plans")
 
@@ -57,5 +56,5 @@ class FridgeItem(Base):
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     name = Column(String(255), nullable=False)
     portions_note = Column(String(100), nullable=True)  # e.g. "2 portions", "Half pan"
-    cooked_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    cooked_at = Column(DateTime, default=utc_now, nullable=False)
     added_by = Column(String(50), nullable=False, default="Tamir")

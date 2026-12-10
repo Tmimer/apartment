@@ -1,6 +1,5 @@
-import datetime
 from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, ForeignKey, Text
-from database import Base
+from database import Base, utc_now
 
 SPLIT_RULES = ["SHARED_50_50", "MIKUSH_100", "TAMIR_100"]
 
@@ -16,7 +15,7 @@ class LearnedItemRule(Base):
     category = Column(String(50), nullable=True)
     is_produce = Column(Boolean, nullable=False, default=False)
     updated_by = Column(String(50), nullable=False, default="Tamir")
-    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
 
 class ReceiptScan(Base):
@@ -35,7 +34,7 @@ class ReceiptScan(Base):
     mikush_final_share = Column(Float, nullable=False, default=0.0)
     items_json = Column(Text, nullable=False, default="[]")
     auto_checked_items_json = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
 
 
 class LedgerSettlement(Base):
@@ -51,7 +50,7 @@ class LedgerSettlement(Base):
     balance_before = Column(Float, nullable=False, default=0.0)
     balance_after = Column(Float, nullable=False, default=0.0)
     note = Column(String(255), nullable=True)
-    settled_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+    settled_at = Column(DateTime, default=utc_now, index=True)
 
 
 class LedgerTransaction(Base):
@@ -71,5 +70,5 @@ class LedgerTransaction(Base):
     is_settled = Column(Boolean, nullable=False, default=False, index=True)
     settlement_id = Column(Integer, ForeignKey("ledger_settlements.id", ondelete="SET NULL"), nullable=True, index=True)
     external_hash = Column(String(128), nullable=True, index=True)
-    transaction_date = Column(DateTime, default=datetime.datetime.utcnow, index=True)
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    transaction_date = Column(DateTime, default=utc_now, index=True)
+    created_at = Column(DateTime, default=utc_now)

@@ -119,7 +119,13 @@ def test_e2e_shared_apartment_hub_desktop_and_mobile(live_hub_server, viewport_n
     allow_expected_503 = [False]
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        try:
+            browser = p.chromium.launch(headless=True)
+        except Exception as exc:
+            msg = str(exc)
+            if "Executable doesn't exist" in msg or "playwright install" in msg:
+                pytest.skip(f"Playwright Chromium browser not installed: {msg.splitlines()[0]}")
+            raise
         context = browser.new_context(
             viewport=viewport,
             accept_downloads=True,

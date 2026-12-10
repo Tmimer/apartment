@@ -8,7 +8,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from database import get_db
+from database import get_db, utc_now
 from models.ledger import LedgerTransaction, LedgerSettlement, LearnedItemRule, ReceiptScan
 from security import require_auth_api, get_active_profile
 
@@ -294,7 +294,7 @@ def compute_ledger_breakdown(
     filtered_count = 0
 
     for tx in spending_rows:
-        dt = tx.transaction_date or tx.created_at or datetime.datetime.utcnow()
+        dt = tx.transaction_date or tx.created_at or utc_now()
         month_key = dt.strftime("%Y-%m")
         tx_buckets = _classify_tx_into_buckets(tx, scan_map.get(tx.receipt_scan_id))
 
@@ -453,7 +453,7 @@ def create_ledger_transaction(
     """Logs a manual expense, Date Night/Takeout, or recurring apartment bill."""
     tamir_share, mikush_share = _resolve_shares(payload)
 
-    tx_date = datetime.datetime.utcnow()
+    tx_date = utc_now()
     if payload.transaction_date:
         try:
             tx_date = datetime.datetime.fromisoformat(payload.transaction_date.replace("Z", "+00:00")).replace(tzinfo=None)
@@ -535,7 +535,7 @@ def set_initial_balance(payload: InitialBalancePayload, db: Session = Depends(ge
             mikush_share=mikush_share,
             source_type="initial_balance",
             is_settled=False,
-            transaction_date=datetime.datetime.utcnow(),
+            transaction_date=utc_now(),
         )
         db.add(tx)
 
@@ -647,7 +647,7 @@ def _ingest_splitwise_csv_text(csv_text: str, db: Session) -> dict:
             continue
 
         # Parse transaction date
-        tx_date = datetime.datetime.utcnow()
+        tx_date = utc_now()
         for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%Y-%m-%d %H:%M:%S"):
             try:
                 tx_date = datetime.datetime.strptime(date_str, fmt)
@@ -762,7 +762,7 @@ def settle_up_ledger(
         settle_amount = round(float(payload.amount), 2)
         is_full = False
 
-    now = datetime.datetime.utcnow()
+    now = utc_now()
 
     if is_full:
         balance_after = 0.0

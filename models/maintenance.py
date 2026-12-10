@@ -1,6 +1,5 @@
-import datetime
 from sqlalchemy import Column, Integer, String, DateTime, Text
-from database import Base
+from database import Base, utc_now
 
 
 class MaintenanceTask(Base):
@@ -13,4 +12,4 @@ class MaintenanceTask(Base):
     last_completed_at = Column(DateTime, nullable=True)
     last_completed_by = Column(String(50), nullable=True)
     notes = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)

@@ -1,6 +1,5 @@
-import datetime
 from sqlalchemy import Column, Integer, String, Text, DateTime
-from database import Base
+from database import Base, utc_now
 
 
 class DateSpot(Base):
@@ -17,7 +16,7 @@ class DateSpot(Base):
     highlight_notes = Column(Text, nullable=True)
     added_by = Column(String(50), nullable=False, default="Tamir")
     last_visited_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
 
 
 class RandomizerPreset(Base):
@@ -26,7 +25,7 @@ class RandomizerPreset(Base):
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     title = Column(String(150), nullable=False)
     options_json = Column(Text, nullable=False)  # JSON-encoded array of string options
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
 
 
 class DateMovie(Base):
@@ -44,7 +43,7 @@ class DateMovie(Base):
     notes = Column(Text, nullable=True)
     added_by = Column(String(50), nullable=False, default="Tamir")
     watched_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
 
 
 Movie = DateMovie

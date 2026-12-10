@@ -1,7 +1,6 @@
-import datetime
 from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey, Text, desc
 from sqlalchemy.orm import relationship
-from database import Base
+from database import Base, utc_now
 
 
 class Plant(Base):
@@ -14,7 +13,7 @@ class Plant(Base):
     pot_size_liters = Column(Float, nullable=True)
     growth_stage = Column(String, nullable=True)
     initial_interval_hours = Column(Float, nullable=False, default=168.0)
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
     last_notified_at = Column(DateTime, nullable=True)
 
     watering_logs = relationship(
@@ -30,7 +29,7 @@ class WateringLog(Base):
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     plant_id = Column(Integer, ForeignKey("plants.id", ondelete="CASCADE"), nullable=False, index=True)
-    watered_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+    watered_at = Column(DateTime, default=utc_now, index=True)
     soil_state = Column(String, nullable=False)  # "damp" | "ideal" | "bone_dry"
     raw_elapsed_hours = Column(Float, nullable=True)
     effective_interval_hours = Column(Float, nullable=True)
@@ -48,7 +47,7 @@ class PushSubscription(Base):
     p256dh = Column(String, nullable=False)
     auth = Column(String, nullable=False)
     user_agent = Column(String, nullable=True)
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
     last_used_at = Column(DateTime, nullable=True)
 
 

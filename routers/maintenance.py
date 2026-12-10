@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
-from database import get_db
+from database import get_db, utc_now
 from models.maintenance import MaintenanceTask
 from security import require_auth_api, get_active_profile
 
@@ -49,7 +49,7 @@ DEFAULT_MAINTENANCE_TASKS = [
 def ensure_starter_tasks(db: Session):
     """Pre-seeds default tasks if the maintenance_tasks table is empty, and cleans up empty attributions."""
     count = db.query(func.count(MaintenanceTask.id)).scalar()
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     if count == 0:
         for t in DEFAULT_MAINTENANCE_TASKS:
             task = MaintenanceTask(
@@ -108,7 +108,7 @@ def get_maintenance_tasks(db: Session = Depends(get_db)):
     ensure_starter_tasks(db)
     cleanup_default_attributions(db)
     tasks = db.query(MaintenanceTask).all()
-    now = datetime.datetime.utcnow()
+    now = utc_now()
 
     task_list = []
     for t in tasks:
@@ -200,7 +200,7 @@ def complete_maintenance_task(task_id: int, request: Request, db: Session = Depe
         raise HTTPException(status_code=404, detail="Maintenance task not found")
 
     active_user = get_active_profile(request)
-    now = datetime.datetime.utcnow()
+    now = utc_now()
 
     task.last_completed_at = now
     task.last_completed_by = active_user
@@ -239,7 +239,7 @@ def reset_maintenance_task(task_id: int, db: Session = Depends(get_db)):
     if not task:
         raise HTTPException(status_code=404, detail="Maintenance task not found")
 
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     task.last_completed_at = None
     task.last_completed_by = None
     task.created_at = now
@@ -274,7 +274,7 @@ def reset_maintenance_task(task_id: int, db: Session = Depends(get_db)):
 @maintenance_router.post("/api/tasks", dependencies=[Depends(require_auth_api)])
 def create_maintenance_task(payload: MaintenanceTaskCreatePayload, db: Session = Depends(get_db)):
     """Creates a new recurring maintenance task with uncompleted initial state."""
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     new_task = MaintenanceTask(
         title=payload.title.strip(),
         category=payload.category.strip() if payload.category else "General",

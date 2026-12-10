@@ -203,5 +203,6 @@ def test_render_yaml_uses_external_database_url():
     assert "databases:" not in content
     assert "fromDatabase:" not in content
     assert "tmimer-plant-db" not in content
+    assert "region: frankfurt" in content
     assert "key: DATABASE_URL" in content
     assert "sync: false" in content

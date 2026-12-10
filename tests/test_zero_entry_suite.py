@@ -439,7 +439,7 @@ def test_supermarket_walking_order_and_meal_to_cart(client):
 
 def test_depletion_radar_interval_calculation(client):
     """Tests rolling average repurchase interval and >= 80% threshold surfacing in Depletion Radar."""
-    now = datetime.datetime.utcnow()
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     db = TestingSessionLocal()
     try:
         # Seed 3 Milk purchases spaced 5 days apart, with the last one 4.5 days ago (4.5 / 5.0 = 90% >= 80%)
@@ -517,7 +517,7 @@ def test_phase1_hebrew_dictionary_grocery_wiring_and_day1_radar(client):
     assert created["שום"]["default_split"] == "SHARED_50_50"
 
     # Day-1 Depletion Radar prior (ONLY 1 purchase timestamp recorded!)
-    now = datetime.datetime.utcnow()
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     db = TestingSessionLocal()
     try:
         # Cottage Cheese (typical 6d) bought ONCE 5.5 days ago -> 5.5/6 = 92% >= 80% -> surfaced!
@@ -954,3 +954,21 @@ def test_brain_dump_multimodal_audio_upload_and_fallback(client, monkeypatch):
     assert b64_resp.status_code == 200
     assert captured_receipt_calls[-1]["image_bytes"] == b"ios-camera-jpeg"
     assert captured_receipt_calls[-1]["mime_type"] == "image/jpeg"
+
+
+def test_brain_dump_voice_no_speech_returns_422(client, monkeypatch):
+    from services.gemini_service import AINoSpeechDetectedError
+
+    def _silent_brain_dump(**kwargs):
+        raise AINoSpeechDetectedError("empty or prompt echo")
+
+    monkeypatch.setattr("routers.receipts.parse_brain_dump_with_gemini", _silent_brain_dump)
+    resp = client.post(
+        "/api/brain-dump",
+        files={"file": ("voice.webm", b"silent-bytes", "audio/webm")},
+        headers={"X-Apartment-User": "Tamir"},
+    )
+    assert resp.status_code == 422
+    data = resp.json()
+    assert data["error_code"] == "NO_SPEECH_DETECTED"
+    assert "Didn't catch that" in data["detail"]

@@ -3,6 +3,7 @@ services:
     name: tmimer-plants
     env: python
     plan: free
+    region: frankfurt
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn plants_app:app --host 0.0.0.0 --port $PORT
     envVars:

@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import desc, func
 
-from database import get_db
+from database import get_db, utc_now
 from models.groceries import (
     GroceryItem, GroceryStaple, GroceryPurchaseHistory,
     GROCERY_CATEGORIES, SUPERMARKET_WALKING_ORDER, GROCERY_UNITS
@@ -144,7 +144,7 @@ def record_purchase_event(
         unit=unit,
         source=source,
         purchased_by=purchased_by or "Tamir",
-        purchased_at=purchased_at or datetime.datetime.utcnow(),
+        purchased_at=purchased_at or utc_now(),
     ))
 
 
@@ -169,7 +169,7 @@ def list_grocery_items(db: Session = Depends(get_db)):
 
     # Get max updated timestamp for 4-second sync delta checks
     latest_update = db.query(func.max(GroceryItem.updated_at)).scalar()
-    latest_update_str = latest_update.isoformat() if latest_update else datetime.datetime.utcnow().isoformat()
+    latest_update_str = latest_update.isoformat() if latest_update else utc_now().isoformat()
 
     return {
         "categories": GROCERY_CATEGORIES,
@@ -226,7 +226,7 @@ def add_grocery_item(payload: GroceryItemCreate, request: Request, db: Session =
         raise HTTPException(status_code=400, detail="Item name is required")
 
     active_user = payload.added_by or get_active_profile(request)
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     meta = classify_grocery_metadata(
         clean_name,
         explicit_category=payload.category,
@@ -295,7 +295,7 @@ def update_grocery_item(item_id: int, payload: GroceryItemUpdate, request: Reque
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
 
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     was_checked = bool(item.is_checked)
     item.updated_at = now
 
@@ -403,7 +403,7 @@ def clear_checked_items(db: Session = Depends(get_db)):
 @groceries_router.post("/api/restore", dependencies=[Depends(require_auth_api)])
 def restore_grocery_items(payload: GroceryRestorePayload, db: Session = Depends(get_db)):
     """Restores previously deleted or cleared items when user taps Toast Undo."""
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     restored_count = 0
 
     for it in payload.items:
@@ -454,7 +454,7 @@ def get_depletion_radar(
     and scanned receipts, surfacing items that have passed 80% of their typical cycle.
     """
     ensure_starter_staples(db)
-    now = datetime.datetime.utcnow()
+    now = utc_now()
 
     # Active unchecked items (including bilingual aliases) are already on the list -> don't nag
     active_unchecked = db.query(GroceryItem).filter(GroceryItem.is_checked == False).all()

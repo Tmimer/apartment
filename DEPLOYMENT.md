@@ -53,6 +53,13 @@ This guide walks you through deploying the **Plant Watering & Consumption Veloci
 
 > **Note on URL schemes**: `database.py` automatically normalizes `postgres://` and `postgresql://` to `postgresql+psycopg2://` and enforces `sslmode=require` for remote hosts.
 
+### Move Render to Frankfurt (Match `apartment-eu` Supabase Region)
+Render's `region: frankfurt` setting in `render.yaml` only applies when a service is first created from a Blueprint (existing Oregon services stay in Oregon):
+1. In Render Dashboard, click **New +** → **Blueprint** and select this repository to create a fresh web service in **Frankfurt** from `render.yaml`.
+2. Copy/set your environment variables (`DATABASE_URL`, `APP_PASSCODE`, `SECRET_KEY`, `GEMINI_API_KEY`, and optional `MISTRAL_API_KEY` / `GROQ_API_KEY`) on the new service.
+3. Wait for deploy to finish and verify `GET https://<new-service>.onrender.com/health` returns `200` with `"database_connected": true`.
+4. Once verified (and any custom URL / cronjob is updated), delete the old Oregon web service.
+
 ---
 
 ## 3. Uptime & Keep-Alive (Render + Supabase)

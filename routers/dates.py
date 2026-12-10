@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
-from database import get_db
+from database import get_db, utc_now
 from models.dates import DateSpot, RandomizerPreset, DateMovie
 from security import require_auth_api, get_active_profile
 
@@ -161,7 +161,7 @@ DEFAULT_STARTER_MOVIES = [
 def ensure_starter_dates(db: Session):
     """Pre-seeds starter date spots, presets, and movie watchlist if their tables are empty."""
     spot_count = db.query(func.count(DateSpot.id)).scalar()
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     if spot_count == 0:
         for s in DEFAULT_STARTER_SPOTS:
             db.add(DateSpot(
@@ -335,7 +335,7 @@ def get_date_spots(
 def create_date_spot(payload: DateSpotCreatePayload, request: Request, db: Session = Depends(get_db)):
     """Creates a new spot in the Date Vault."""
     active_user = get_active_profile(request)
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     is_visited = (payload.status == "visited")
 
     cleaned_vibes = None
@@ -399,7 +399,7 @@ def update_date_spot(
         if st in ("wishlist", "visited"):
             spot.status = st
             if st == "visited" and not spot.last_visited_at:
-                spot.last_visited_at = datetime.datetime.utcnow()
+                spot.last_visited_at = utc_now()
     if payload.highlight_notes is not None:
         spot.highlight_notes = payload.highlight_notes.strip() if payload.highlight_notes.strip() else None
 
@@ -429,7 +429,7 @@ def review_date_spot(
         raise HTTPException(status_code=404, detail="Date spot not found")
 
     active_user = get_active_profile(request)
-    now = datetime.datetime.utcnow()
+    now = utc_now()
 
     # Update only the active user's field
     if active_user.lower() == "mikush":
@@ -562,7 +562,7 @@ def create_randomizer_preset(payload: RandomizerPresetCreatePayload, db: Session
     preset = RandomizerPreset(
         title=payload.title.strip(),
         options_json=json.dumps(clean_options),
-        created_at=datetime.datetime.utcnow()
+        created_at=utc_now()
     )
     db.add(preset)
     db.commit()
@@ -632,7 +632,7 @@ def get_movies(
 def create_movie(payload: MovieCreatePayload, request: Request, db: Session = Depends(get_db)):
     """Adds a new movie to the shared watchlist."""
     active_user = get_active_profile(request)
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     is_watched = (payload.status == "watched")
 
     movie = DateMovie(
@@ -681,7 +681,7 @@ def update_movie(
         if st in ("watchlist", "watched"):
             movie.status = st
             if st == "watched" and not movie.watched_at:
-                movie.watched_at = datetime.datetime.utcnow()
+                movie.watched_at = utc_now()
             elif st == "watchlist":
                 movie.watched_at = None
     if payload.notes is not None:
@@ -705,7 +705,7 @@ def review_movie(
         raise HTTPException(status_code=404, detail="Movie not found")
 
     active_user = get_active_profile(request)
-    now = datetime.datetime.utcnow()
+    now = utc_now()
 
     if active_user.lower() == "mikush":
         movie.mikush_verdict = payload.verdict
@@ -736,7 +736,7 @@ def toggle_movie_status(movie_id: int, db: Session = Depends(get_db)):
         movie.watched_at = None
     else:
         movie.status = "watched"
-        movie.watched_at = datetime.datetime.utcnow()
+        movie.watched_at = utc_now()
 
     db.commit()
     db.refresh(movie)

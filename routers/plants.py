@@ -12,7 +12,7 @@ from py_vapid import Vapid
 import py_vapid.utils
 from cryptography.hazmat.primitives import serialization
 
-from database import engine, SessionLocal, Base, get_db
+from database import engine, SessionLocal, Base, get_db, utc_now
 from models.plants import Plant, WateringLog, PushSubscription, AppConfig
 from security import is_authenticated, get_active_profile
 
@@ -22,7 +22,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # ===================== DATABASE HELPER & INTERVAL ENGINE =====================
 def get_utc_now() -> datetime.datetime:
     """Returns current UTC time as naive datetime for consistent DB storage and comparisons."""
-    return datetime.datetime.utcnow()
+    return utc_now()
 
 
 def normalize_utc(dt: Optional[datetime.datetime]) -> Optional[datetime.datetime]:
@@ -158,7 +158,7 @@ def init_plant_db():
 
         count = db.query(Plant).count()
         if count == 0:
-            now = datetime.datetime.utcnow()
+            now = utc_now()
             p1 = Plant(
                 name="Strawberries (Mother)",
                 species_or_type="Fragaria × ananassa",
@@ -415,7 +415,7 @@ def send_push_notification(sub: PushSubscription, title: str, body: str, url: st
             vapid_claims={"sub": "mailto:tmimer@plants.app"},
             ttl=86400
         )
-        sub.last_used_at = datetime.datetime.utcnow()
+        sub.last_used_at = utc_now()
         db.commit()
         return True
     except WebPushException as ex:
@@ -436,7 +436,7 @@ def check_and_notify_due_plants(db: Session) -> dict:
     if not subs:
         return {"status": "no_subscribers", "due_count": 0, "sent": 0}
 
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     plants = db.query(Plant).all()
     due_plants = []
 
@@ -592,7 +592,7 @@ def serve_icon_svg():
 @plants_router.get("/api/list")
 def list_plants(db: Session = Depends(get_db)):
     """Returns all plants with computed drinking velocity metrics and summary counts."""
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     plants = db.query(Plant).all()
 
     plant_items = [calculate_plant_metrics(p, now=now) for p in plants]
@@ -634,7 +634,7 @@ def create_plant(payload: PlantCreate, db: Session = Depends(get_db)):
         pot_size_liters=payload.pot_size_liters,
         growth_stage=payload.growth_stage or "Vegetative",
         initial_interval_hours=payload.initial_interval_hours or 72.0,
-        created_at=datetime.datetime.utcnow()
+        created_at=utc_now()
     )
     db.add(plant)
     db.commit()
@@ -848,7 +848,7 @@ def subscribe_notifications(payload: PushSubscriptionCreate, db: Session = Depen
             p256dh=payload.keys.p256dh,
             auth=payload.keys.auth,
             user_agent=payload.user_agent,
-            created_at=datetime.datetime.utcnow()
+            created_at=utc_now()
         )
         db.add(sub)
     else:

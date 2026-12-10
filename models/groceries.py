@@ -1,6 +1,5 @@
-import datetime
 from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime
-from database import Base
+from database import Base, utc_now
 
 GROCERY_CATEGORIES = [
     "Produce",      # 1. Produce (Fruits & Veggies)
@@ -32,8 +31,8 @@ class GroceryItem(Base):
     is_checked = Column(Boolean, nullable=False, default=False, index=True)
     checked_at = Column(DateTime, nullable=True)
     added_by = Column(String(50), nullable=False, default="Tamir")
-    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
-    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now, index=True)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
 
 class GroceryStaple(Base):
@@ -60,4 +59,4 @@ class GroceryPurchaseHistory(Base):
     unit = Column(String(30), nullable=True)
     source = Column(String(30), nullable=False, default="grocery_check")  # grocery_check | receipt_scan | brain_dump
     purchased_by = Column(String(50), nullable=False, default="Tamir")
-    purchased_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    purchased_at = Column(DateTime, default=utc_now, nullable=False, index=True)
