@@ -124,10 +124,6 @@ def repair_corrupted_watering_logs(db: Session) -> int:
     print(f"[+] Successfully repaired and cleaned {cleaned} corrupted watering log(s) across {len(affected_plant_ids)} plant(s)")
     return cleaned
 
-    if repaired_count > 0:
-        print(f"[+] Successfully repaired corrupted watering logs across {repaired_count} plant(s)")
-    return repaired_count
-
 
 def init_plant_db():
     """Initializes tables, safe column migration, starter plants and VAPID keys."""

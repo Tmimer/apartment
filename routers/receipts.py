@@ -269,22 +269,6 @@ async def parse_receipt_endpoint(
                 "detail": str(e),
             },
         )
-    except AINoSpeechDetectedError:
-        if input_text and input_text.strip():
-            intents = parse_brain_dump_locally(
-                text_input=input_text.strip(),
-                active_profile=active_user,
-                active_grocery_items=active_groceries,
-            )
-        else:
-            return JSONResponse(
-                status_code=422,
-                content={
-                    "status": "error",
-                    "error_code": "NO_SPEECH_DETECTED",
-                    "detail": "Didn't catch that — try again closer to the mic.",
-                },
-            )
     except AIRateLimitError as e:
         return JSONResponse(
             status_code=429,
