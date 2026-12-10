@@ -537,6 +537,30 @@ def _call_openai_compat_json(
     return _validate_schema_dict(raw_dict, response_schema)
 
 
+_ECHO_WORD_RE = re.compile(r"[\w']+", re.UNICODE)
+
+
+def _is_prompt_echo(transcript: str, prompt: str, min_words: int = 4) -> bool:
+    """True when the transcript is a run of >= min_words consecutive words copied from the prompt."""
+    t_words = [w.lower() for w in _ECHO_WORD_RE.findall(transcript or "")]
+    p_words = [w.lower() for w in _ECHO_WORD_RE.findall(prompt or "")]
+    if len(t_words) < min_words or not p_words:
+        return False
+    t_join = " " + " ".join(t_words) + " "
+    p_join = " " + " ".join(p_words) + " "
+    if t_join in p_join:
+        return True
+    # Mostly-echo: the longest run of prompt-order words covers most of the transcript
+    best = 0
+    for i in range(len(t_words)):
+        for j in range(len(p_words)):
+            k = 0
+            while i + k < len(t_words) and j + k < len(p_words) and t_words[i + k] == p_words[j + k]:
+                k += 1
+            best = max(best, k)
+    return best >= min_words and best >= 0.6 * len(t_words)
+
+
 def _transcribe_audio_with_groq(
     api_key: str,
     audio_bytes: bytes,
@@ -556,13 +580,21 @@ def _transcribe_audio_with_groq(
     if whisper_lang:
         form_data["language"] = whisper_lang
 
-    with httpx.Client(timeout=timeout) as client:
-        resp = client.post(
-            "https://api.groq.com/openai/v1/audio/transcriptions",
-            headers={"Authorization": f"Bearer {api_key}"},
-            data=form_data,
-            files={"file": (filename, audio_bytes, mime or "audio/webm")},
-        )
+    def _post(fields: Dict[str, str]):
+        with httpx.Client(timeout=timeout) as client:
+            return client.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                data=fields,
+                files={"file": (filename, audio_bytes, mime or "audio/webm")},
+            )
+
+    resp = _post(form_data)
+    if resp.status_code in (400, 413, 422) and "prompt" in form_data:
+        # A too-long/rejected vocabulary hint must never break voice input: retry once without it
+        print(f"[!] Groq Whisper rejected request with prompt (HTTP {resp.status_code}); retrying without prompt.")
+        form_data = {k: v for k, v in form_data.items() if k != "prompt"}
+        resp = _post(form_data)
 
     if resp.status_code >= 400:
         retry_after = _parse_retry_after(resp.headers)
@@ -577,6 +609,9 @@ def _transcribe_audio_with_groq(
     transcript = (data.get("text") or "").strip()
     if not transcript:
         raise ValueError("Groq Whisper returned an empty transcript")
+    if "prompt" in form_data and _is_prompt_echo(transcript, form_data["prompt"]):
+        # Whisper hallucinates its prompt on silent/very short audio; never turn that into groceries
+        raise ValueError("Groq Whisper echoed the vocabulary hint (likely silent audio)")
     return transcript, whisper_model
 
 
@@ -639,9 +674,6 @@ def _call_gemini_models(
             if has_other_providers and should_fallback_model(exc):
                 raise
             if _is_rate_limit_error(exc) and not has_more_gemini and not has_other_providers:
-                pre_retry_timeout = timeout_fn() if timeout_fn is not None else PER_CALL_TIMEOUT_SECONDS
-                if pre_retry_timeout is None:
-                    raise
                 # Single transient retry with brief jitter if Gemini is the only provider
                 time.sleep(1.2 + random.uniform(0.0, 0.8))
                 retry_timeout = timeout_fn() if timeout_fn is not None else PER_CALL_TIMEOUT_SECONDS

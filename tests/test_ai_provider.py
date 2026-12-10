@@ -744,3 +744,51 @@ def test_hub_html_uses_abort_timeout_on_ai_fetches():
     assert "95000" in html
     assert "err.name === 'AbortError'" in html
     assert "isScanningReceipt = false;" in html
+
+
+# ===================== Claude Code Round 2 review additions =====================
+
+def _whisper_client_factory(responses, calls):
+    class _SeqClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, data=None, files=None, json=None):
+            calls.append(dict(data or {}))
+            return responses.pop(0)
+
+    return _SeqClient
+
+
+def test_whisper_retries_without_prompt_when_groq_rejects_it(monkeypatch):
+    calls = []
+    responses = [
+        _FakeHTTPXResponse(400, text="prompt exceeds 224 tokens"),
+        _FakeHTTPXResponse(200, json_body={"text": "נגמר החלב"}),
+    ]
+    monkeypatch.setattr(httpx, "Client", _whisper_client_factory(responses, calls))
+    text, _model = ai_provider._transcribe_audio_with_groq("k", b"abc", "audio/webm")
+    assert text == "נגמר החלב"
+    assert "prompt" in calls[0] and "prompt" not in calls[1]
+
+
+def test_whisper_prompt_echo_on_silent_audio_is_rejected(monkeypatch):
+    calls = []
+    responses = [_FakeHTTPXResponse(200, json_body={"text": "חלב, ביצים, לחם, קוטג', גבינה."})]
+    monkeypatch.setattr(httpx, "Client", _whisper_client_factory(responses, calls))
+    with pytest.raises(ValueError, match="echoed"):
+        ai_provider._transcribe_audio_with_groq("k", b"abc", "audio/webm")
+
+
+def test_prompt_echo_detector_keeps_real_speech():
+    prompt = ai_provider.DEFAULT_GROQ_WHISPER_PROMPT
+    assert not ai_provider._is_prompt_echo("קניתי חלב ב-12 ונגמר עגבניות שרי", prompt)
+    assert not ai_provider._is_prompt_echo("צריך לקנות חלב ביצים לחם וקוטג' למחר", prompt)
+    assert not ai_provider._is_prompt_echo("חלב ביצים", prompt)
+    assert ai_provider._is_prompt_echo("שמן זית, חזה עוף, סלמון, פסטה, אורז", prompt)
