@@ -7490,6 +7490,7 @@
     let ledgerSummaryData = null;
     let currentReceiptReview = null;
     let lastSelectedReceiptFile = null;
+    let isScanningReceipt = false;
     let brainDumpRecognition = null;
     let brainDumpRecorder = null;
     let brainDumpMediaStream = null;
@@ -8121,7 +8122,8 @@
     }
 
     async function _parseReceiptFromFile(file) {
-      if (!file) return;
+      if (!file || isScanningReceipt) return;
+      isScanningReceipt = true;
       lastSelectedReceiptFile = file;
 
       const loadingEl = document.getElementById('receipt-loading-state');
@@ -8203,6 +8205,7 @@
         if (statusEl) statusEl.style.display = 'none';
       } finally {
         loadingEl.style.display = 'none';
+        isScanningReceipt = false;
       }
     }
 

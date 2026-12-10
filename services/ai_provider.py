@@ -56,6 +56,14 @@ _AUDIO_EXT_BY_MIME = {
     "audio/wav": "wav",
     "audio/aac": "aac",
     "audio/flac": "flac",
+    "audio/x-m4a": "m4a",
+    "audio/m4a": "m4a",
+    "audio/mp4a-latm": "m4a",
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/mp3": "mp3",
+    "video/mp4": "mp4",
+    "video/webm": "webm",
 }
 
 _cooldown_lock = threading.Lock()
@@ -64,6 +72,21 @@ _consecutive_429s: Dict[str, int] = {}
 
 BASE_COOLDOWN_SECONDS = 60.0
 MAX_COOLDOWN_SECONDS = 300.0
+
+# Per-HTTP-call cap and total budget across the whole failover cascade, so a phone
+# never waits minutes while 3-4 providers time out one after another.
+PER_CALL_TIMEOUT_SECONDS = 45.0
+DEFAULT_TOTAL_BUDGET_SECONDS = 80.0
+MIN_CALL_BUDGET_SECONDS = 6.0
+
+
+def get_total_budget_seconds() -> float:
+    raw = (os.getenv("AI_TOTAL_TIMEOUT_SECONDS") or "").strip()
+    try:
+        val = float(raw) if raw else DEFAULT_TOTAL_BUDGET_SECONDS
+    except ValueError:
+        val = DEFAULT_TOTAL_BUDGET_SECONDS
+    return max(MIN_CALL_BUDGET_SECONDS, val)
 
 
 class GeminiAPIKeyMissingError(Exception):
@@ -274,18 +297,104 @@ def _extract_json_dict(raw_text: str) -> dict:
     raise ValueError("AI response did not contain a valid JSON object")
 
 
+_NUMBER_CLEAN_RE = re.compile(r"[^0-9.\-]")
+
+
+def _coerce_number(value: Any) -> Any:
+    """Turns '12.90', '₪12.90', '1,234.50', '3.00-' (Israeli trailing-minus discount) into floats."""
+    if value is None or isinstance(value, bool) or isinstance(value, (int, float)):
+        return value
+    if not isinstance(value, str):
+        return value
+    txt = value.strip()
+    if not txt or txt.lower() in ("null", "none", "n/a", "-"):
+        return None
+    negative = txt.endswith("-") or txt.startswith("-") or (txt.startswith("(") and txt.endswith(")"))
+    # Treat a lone comma as a decimal separator ("12,90"), otherwise as thousands ("1,234.50")
+    if "," in txt and "." not in txt and re.search(r",\d{1,2}$", txt):
+        txt = txt.replace(",", ".")
+    else:
+        txt = txt.replace(",", "")
+    digits = _NUMBER_CLEAN_RE.sub("", txt).replace("-", "")
+    if not digits or digits.count(".") > 1:
+        return value
+    try:
+        num = float(digits)
+    except ValueError:
+        return value
+    return -num if negative else num
+
+
+def _annotation_info(annotation: Any) -> Tuple[Optional[Type[BaseModel]], bool, bool, Optional[tuple], bool]:
+    """Returns (nested_model_for_list_items, is_list, is_number, literal_choices, is_optional)."""
+    import typing
+
+    origin = typing.get_origin(annotation)
+    args = typing.get_args(annotation)
+    is_optional = False
+    if origin is typing.Union or origin is getattr(__import__("types"), "UnionType", None):
+        non_none = [a for a in args if a is not type(None)]
+        is_optional = len(non_none) != len(args)
+        if len(non_none) == 1:
+            annotation = non_none[0]
+            origin = typing.get_origin(annotation)
+            args = typing.get_args(annotation)
+    if origin in (list, List):
+        inner = args[0] if args else None
+        nested = inner if isinstance(inner, type) and issubclass(inner, BaseModel) else None
+        return nested, True, False, None, is_optional
+    if origin is typing.Literal:
+        return None, False, False, tuple(args), is_optional
+    is_number = annotation in (int, float)
+    return None, False, is_number, None, is_optional
+
+
+def _coerce_to_model(raw_data: Any, model: Type[BaseModel]) -> dict:
+    if not isinstance(raw_data, dict):
+        return {}
+    data = dict(raw_data)
+    for fname, finfo in getattr(model, "model_fields", {}).items():
+        if fname not in data:
+            continue
+        value = data[fname]
+        nested, is_list, is_number, choices, is_optional = _annotation_info(finfo.annotation)
+        has_default = not finfo.is_required()
+
+        if is_list:
+            if value is None:
+                data[fname] = []
+                continue
+            if isinstance(value, dict):
+                value = [value]
+            if not isinstance(value, list):
+                data[fname] = []
+                continue
+            if nested is not None:
+                data[fname] = [_coerce_to_model(v, nested) for v in value if isinstance(v, dict)]
+            continue
+
+        if is_number:
+            value = _coerce_number(value)
+            if isinstance(value, str):
+                value = None
+        elif choices is not None and isinstance(value, str):
+            match = next((c for c in choices if isinstance(c, str) and c.lower() == value.strip().lower()), None)
+            value = match if match is not None else None
+        elif isinstance(value, str) and value.strip().lower() in ("null", "none") and is_optional:
+            value = None
+
+        if value is None and not is_optional:
+            if has_default:
+                data.pop(fname, None)  # let the schema default apply
+                continue
+        data[fname] = value
+    return data
+
+
 def _coerce_common_schema_quirks(raw_data: dict, response_schema: Type[BaseModel]) -> dict:
     data = dict(raw_data or {})
-    fields = getattr(response_schema, "model_fields", {})
 
-    # Coerce null list fields to []
-    for fname, finfo in fields.items():
-        if fname in data and data[fname] is None:
-            ann_str = str(getattr(finfo, "annotation", ""))
-            if "List" in ann_str or "list" in ann_str:
-                data[fname] = []
-
-    # Coerce receipt line items quirks from OpenAI-compat models
+    # Receipt line-item quirks from OpenAI-compat models (name aliases, missing raw/normalized names)
     if "items" in data and isinstance(data["items"], list):
         fixed_items = []
         for it in data["items"]:
@@ -298,15 +407,20 @@ def _coerce_common_schema_quirks(raw_data: dict, response_schema: Type[BaseModel
                 item["normalized_name"] = str(item.get("raw_name") or item.get("name") or "Item")
             if item.get("raw_name") is None:
                 item["raw_name"] = str(item["normalized_name"])
-            for num_k in ("quantity", "unit_price", "gross_price", "discount_amount", "net_price"):
-                if num_k in item and item[num_k] is None:
-                    item[num_k] = 1.0 if num_k == "quantity" else 0.0
+            if item.get("quantity") in (None, "", 0, "0"):
+                item["quantity"] = 1.0
             if item.get("split_rule") not in ("SHARED_50_50", "MIKUSH_100", "TAMIR_100"):
                 item["split_rule"] = "SHARED_50_50"
             fixed_items.append(item)
         data["items"] = fixed_items
 
-    return data
+    # Generic, schema-driven coercion: numeric strings, nulls on defaulted fields, Literal casing
+    coerced = _coerce_to_model(data, response_schema)
+    # Discounts are stored as positive amounts ("3.00-" on Israeli receipts parses as -3.0)
+    for item in coerced.get("items") or []:
+        if isinstance(item, dict) and isinstance(item.get("discount_amount"), (int, float)):
+            item["discount_amount"] = abs(item["discount_amount"])
+    return coerced
 
 
 def _validate_schema_dict(raw_data: dict, response_schema: Type[BaseModel]) -> dict:
@@ -338,6 +452,7 @@ def _call_openai_compat_json(
     image_mime_type: Optional[str] = None,
     temperature: float = 0.1,
     extra_headers: Optional[Dict[str, str]] = None,
+    timeout: float = PER_CALL_TIMEOUT_SECONDS,
 ) -> dict:
     schema_json = json.dumps(response_schema.model_json_schema(), ensure_ascii=False)
     system_prompt = (
@@ -373,7 +488,7 @@ def _call_openai_compat_json(
     if extra_headers:
         headers.update(extra_headers)
 
-    with httpx.Client(timeout=45.0) as client:
+    with httpx.Client(timeout=timeout) as client:
         resp = client.post(endpoint_url, headers=headers, json=payload)
 
     if resp.status_code >= 400:
@@ -404,13 +519,14 @@ def _transcribe_audio_with_groq(
     api_key: str,
     audio_bytes: bytes,
     audio_mime_type: Optional[str] = None,
+    timeout: float = PER_CALL_TIMEOUT_SECONDS,
 ) -> Tuple[str, str]:
     whisper_model = get_groq_whisper_model()
     mime = (audio_mime_type or "audio/webm").split(";")[0].strip().lower()
     ext = _AUDIO_EXT_BY_MIME.get(mime, "webm")
     filename = f"brain_dump.{ext}"
 
-    with httpx.Client(timeout=45.0) as client:
+    with httpx.Client(timeout=timeout) as client:
         resp = client.post(
             "https://api.groq.com/openai/v1/audio/transcriptions",
             headers={"Authorization": f"Bearer {api_key}"},
@@ -602,6 +718,17 @@ def generate_structured_multimodal(
     max_retry_after = 0
     whisper_transcript: Optional[str] = None
     whisper_model_used: Optional[str] = None
+    deadline = time.monotonic() + get_total_budget_seconds()
+    budget_exhausted = False
+
+    def _call_timeout() -> Optional[float]:
+        """Seconds the next HTTP call may take, or None if the cascade budget is spent."""
+        nonlocal budget_exhausted
+        remaining = deadline - time.monotonic()
+        if remaining < MIN_CALL_BUDGET_SECONDS:
+            budget_exhausted = True
+            return None
+        return min(PER_CALL_TIMEOUT_SECONDS, remaining)
 
     def _run_gemini() -> Optional[Tuple[dict, str, str]]:
         nonlocal last_exc, saw_rate_limit
@@ -646,6 +773,9 @@ def generate_structured_multimodal(
     def _run_openai_provider(prov: str, model_name: str, effective_prompt: str, img: Optional[bytes]) -> Optional[Tuple[dict, str, str]]:
         nonlocal last_exc, saw_rate_limit, max_retry_after
         cooldown_key = f"{prov}:{model_name}"
+        call_timeout = _call_timeout()
+        if call_timeout is None:
+            return None
         providers_tried.append(prov)
         try:
             if prov == "mistral":
@@ -659,6 +789,7 @@ def generate_structured_multimodal(
                     image_bytes=img,
                     image_mime_type=image_mime_type,
                     temperature=temperature,
+                    timeout=call_timeout,
                 )
             elif prov == "groq":
                 data = _call_openai_compat_json(
@@ -671,6 +802,7 @@ def generate_structured_multimodal(
                     image_bytes=img,
                     image_mime_type=image_mime_type,
                     temperature=temperature,
+                    timeout=call_timeout,
                 )
             elif prov == "openrouter":
                 data = _call_openai_compat_json(
@@ -683,6 +815,7 @@ def generate_structured_multimodal(
                     image_bytes=img,
                     image_mime_type=image_mime_type,
                     temperature=temperature,
+                    timeout=call_timeout,
                     extra_headers={
                         "HTTP-Referer": "https://tmimer-plants.onrender.com",
                         "X-Title": "Shared Apartment Hub",
@@ -714,6 +847,9 @@ def generate_structured_multimodal(
             if res is not None:
                 return res
         elif prov == "groq_whisper":
+            whisper_timeout = _call_timeout()
+            if whisper_timeout is None:
+                break
             providers_tried.append("groq_whisper")
             cooldown_key = f"groq_whisper:{model_name}"
             try:
@@ -721,6 +857,7 @@ def generate_structured_multimodal(
                     api_key=keys["groq"],
                     audio_bytes=audio_bytes or b"",
                     audio_mime_type=audio_mime_type,
+                    timeout=whisper_timeout,
                 )
                 record_success(cooldown_key)
             except Exception as exc:
@@ -763,6 +900,16 @@ def generate_structured_multimodal(
             res = _run_openai_provider(prov, model_name, prompt, image_bytes)
             if res is not None:
                 return res
+        if budget_exhausted:
+            print("[!] AI failover budget exhausted; stopping cascade.")
+            break
+
+    if budget_exhausted and last_exc is None:
+        raise AIRateLimitError(
+            "AI scanner took too long across providers. Please tap Retry.",
+            providers_tried=providers_tried,
+            retry_after_seconds=10,
+        )
 
     if saw_rate_limit or (last_exc is not None and should_fallback_model(last_exc)):
         wait_hint = max_retry_after or 20

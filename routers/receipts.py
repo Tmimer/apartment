@@ -4,6 +4,7 @@ import datetime
 from typing import Optional, List, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import func
@@ -250,7 +251,9 @@ async def parse_receipt_endpoint(
         raise HTTPException(status_code=400, detail="Please upload a receipt photo or paste receipt text.")
 
     try:
-        parsed = parse_receipt_with_gemini(
+        # AI calls are blocking HTTP (up to ~80s across failover); keep the event loop free
+        parsed = await run_in_threadpool(
+            parse_receipt_with_gemini,
             image_bytes=image_bytes,
             mime_type=mime_type,
             learned_rules_map=learned_rules_map,
@@ -588,7 +591,8 @@ async def execute_brain_dump(
     active_groceries = _load_active_groceries(db)
 
     try:
-        intents = parse_brain_dump_with_gemini(
+        intents = await run_in_threadpool(
+            parse_brain_dump_with_gemini,
             text_input=input_text.strip() if input_text else None,
             image_bytes=image_bytes,
             mime_type=image_mime_type,

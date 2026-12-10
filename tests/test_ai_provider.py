@@ -28,6 +28,7 @@ def clean_ai_env_and_cooldowns(monkeypatch):
         "GEMINI_FALLBACK_MODEL",
         "GEMINI_FALLBACK_MODELS",
         "GEMINI_THINKING_LEVEL",
+        "AI_TOTAL_TIMEOUT_SECONDS",
     ):
         monkeypatch.delenv(var, raising=False)
     yield
@@ -453,3 +454,143 @@ def test_analyze_supabase_url_warns_on_direct_ipv6_and_masks_password():
     assert pooler["is_pooler_host"] is True
     assert pooler["warnings"] == []
     assert "MY_SECRET_PW" not in pooler["masked_url"]
+
+
+# ===================== Claude Code Round 1 review additions =====================
+
+def test_openai_compat_quirks_are_coerced_for_hebrew_receipts():
+    raw = {
+        "merchant_name": None,
+        "receipt_type": "Supermarket",
+        "printed_total": "₪123.40",
+        "items": [
+            {
+                "name": "חלב תנובה 3%",
+                "quantity": "2",
+                "unit": None,
+                "category": None,
+                "unit_price": "6,90",
+                "gross_price": "13.80",
+                "discount_amount": "2.00-",
+                "net_price": "11.80",
+                "matched_grocery_id": "null",
+                "split_rule": None,
+            }
+        ],
+    }
+    data = ai_provider._validate_schema_dict(raw, gemini_service.ParsedReceiptResponseSchema)
+    item = data["items"][0]
+    assert data["merchant_name"] == "Supermarket Receipt"
+    assert data["receipt_type"] == "supermarket"
+    assert data["printed_total"] == 123.4
+    assert item["raw_name"] == "חלב תנובה 3%"
+    assert item["quantity"] == 2.0
+    assert item["unit_price"] == 6.9
+    assert item["discount_amount"] == 2.0  # trailing-minus discount stored positive
+    assert item["category"] == "Pantry/Dry"
+    assert item["matched_grocery_id"] is None
+    assert item["split_rule"] == "SHARED_50_50"
+
+
+def test_brain_dump_expense_amount_with_currency_text_is_coerced():
+    raw = {
+        "transcript": None,
+        "items_to_add": None,
+        "expenses_to_log": [{"description": "פיצה", "amount": "80 ₪", "category": None}],
+        "summary_message": None,
+    }
+    data = ai_provider._validate_schema_dict(raw, gemini_service.BrainDumpResponseSchema)
+    assert data["items_to_add"] == []
+    assert data["expenses_to_log"][0]["amount"] == 80.0
+    assert data["expenses_to_log"][0]["category"] == "Groceries"
+    assert data["summary_message"] == ""
+
+
+def test_failover_budget_stops_cascade_instead_of_hanging(monkeypatch):
+    monkeypatch.setenv("MISTRAL_API_KEY", "mis-secret-key")
+    monkeypatch.setenv("GROQ_API_KEY", "groq-secret-key")
+    monkeypatch.setattr(ai_provider, "MIN_CALL_BUDGET_SECONDS", 10_000.0)
+
+    calls = []
+
+    class _NeverCalledClient:
+        def __init__(self, *args, **kwargs):
+            calls.append(kwargs.get("timeout"))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, *args, **kwargs):
+            raise AssertionError("no HTTP call should be made once the budget is spent")
+
+    monkeypatch.setattr(httpx, "Client", _NeverCalledClient)
+    with pytest.raises(ai_provider.AIRateLimitError) as exc_info:
+        ai_provider.generate_structured_multimodal(
+            prompt="parse",
+            response_schema=gemini_service.BrainDumpResponseSchema,
+        )
+    assert "too long" in str(exc_info.value)
+    assert calls == []
+
+
+def test_per_call_timeout_is_capped_by_remaining_budget(monkeypatch):
+    monkeypatch.setenv("MISTRAL_API_KEY", "mis-secret-key")
+    monkeypatch.setenv("AI_TOTAL_TIMEOUT_SECONDS", "20")
+    seen_timeouts = []
+
+    class _OkClient:
+        def __init__(self, *args, **kwargs):
+            seen_timeouts.append(kwargs.get("timeout"))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None, data=None, files=None):
+            return _FakeHTTPXResponse(
+                200,
+                json_body={"choices": [{"message": {"content": '{"summary_message": "ok"}'}}]},
+            )
+
+    monkeypatch.setattr(httpx, "Client", _OkClient)
+    data, provider, _model = ai_provider.generate_structured_multimodal(
+        prompt="parse",
+        response_schema=gemini_service.BrainDumpResponseSchema,
+    )
+    assert provider == "mistral"
+    assert data["summary_message"] == "ok"
+    assert seen_timeouts and seen_timeouts[0] <= 20.0
+
+
+def test_groq_whisper_filename_for_ios_m4a_mime(monkeypatch):
+    captured = {}
+
+    class _CaptureClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, data=None, files=None, json=None):
+            captured["filename"], _bytes, captured["mime"] = files["file"]
+            return _FakeHTTPXResponse(200, json_body={"text": "שלום"})
+
+    monkeypatch.setattr(httpx, "Client", _CaptureClient)
+    text, _model = ai_provider._transcribe_audio_with_groq("k", b"abc", "audio/x-m4a")
+    assert text == "שלום"
+    assert captured["filename"].endswith(".m4a")
+
+
+def test_receipt_and_brain_dump_endpoints_run_ai_in_threadpool():
+    src = open(os.path.join(ROOT_DIR, "routers", "receipts.py"), encoding="utf-8").read()
+    assert "await run_in_threadpool(\n            parse_receipt_with_gemini," in src
+    assert "await run_in_threadpool(\n            parse_brain_dump_with_gemini," in src
