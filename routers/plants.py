@@ -12,7 +12,7 @@ from py_vapid import Vapid
 import py_vapid.utils
 from cryptography.hazmat.primitives import serialization
 
-from database import engine, SessionLocal, Base, get_db, utc_now
+from database import engine, SessionLocal, Base, get_db, utc_now, sanitize_db_error
 from models.plants import Plant, WateringLog, PushSubscription, AppConfig
 from security import is_authenticated, get_active_profile
 
@@ -142,11 +142,11 @@ def init_plant_db():
                         pass
                 conn.commit()
         except Exception as e:
-            print(f"[!] Migration check note: {e}")
+            print(f"[!] Migration check note ({type(e).__name__}): {sanitize_db_error(e)}")
 
         print("[+] Database tables initialized successfully")
     except Exception as e:
-        print(f"[!] Database metadata initialization note: {e}")
+        print(f"[!] Database metadata initialization note ({type(e).__name__}): {sanitize_db_error(e)}")
 
     db = SessionLocal()
     try:
@@ -210,10 +210,16 @@ def init_plant_db():
         # Run startup check & repair on any corrupted watering logs
         repair_corrupted_watering_logs(db)
     except Exception as e:
-        print(f"[!] Warning during starter seed or repair: {e}")
-        db.rollback()
+        print(f"[!] Warning during starter seed or repair ({type(e).__name__}): {sanitize_db_error(e)}")
+        try:
+            db.rollback()
+        except Exception:
+            pass
     finally:
-        db.close()
+        try:
+            db.close()
+        except Exception:
+            pass
 
 
 # ===================== METRIC CALCULATION ENGINE =====================

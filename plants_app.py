@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request, Response, status
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
-from database import engine, SessionLocal, Base
+from database import engine, SessionLocal, Base, sanitize_db_error
 from models import (
     Plant, WateringLog, PushSubscription, AppConfig,
     GroceryItem, GroceryStaple, GroceryPurchaseHistory,
@@ -38,7 +38,7 @@ def background_notification_worker():
             check_and_notify_due_plants(db)
             db.close()
         except Exception as e:
-            print(f"[!] Notification worker background exception: {e}")
+            print(f"[!] Notification worker background exception ({type(e).__name__}): {sanitize_db_error(e)}")
         time.sleep(1800)
 
 
@@ -48,10 +48,18 @@ async def app_lifespan(app: FastAPI):
     try:
         Base.metadata.create_all(bind=engine)
     except Exception as e:
-        print(f"[!] Warning during Base metadata create_all: {e}")
+        print(f"[!] Warning during Base metadata create_all ({type(e).__name__}): {sanitize_db_error(e)}")
 
-    auto_migrate_schema()
-    init_plant_db()
+    try:
+        auto_migrate_schema()
+    except Exception as e:
+        print(f"[!] Warning during auto_migrate_schema ({type(e).__name__}): {sanitize_db_error(e)}")
+
+    try:
+        init_plant_db()
+    except Exception as e:
+        print(f"[!] Warning during init_plant_db ({type(e).__name__}): {sanitize_db_error(e)}")
+
     worker = threading.Thread(target=background_notification_worker, daemon=True)
     worker.start()
     yield

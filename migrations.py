@@ -1,4 +1,4 @@
-from database import engine, Base
+from database import engine, Base, sanitize_db_error
 from sqlalchemy import text
 
 
@@ -23,7 +23,7 @@ def auto_migrate_schema():
         import models  # noqa: F401
         Base.metadata.create_all(bind=engine)
     except Exception as e:
-        print(f"[!] auto_migrate_schema create_all note: {e}")
+        print(f"[!] auto_migrate_schema create_all note ({type(e).__name__}): {sanitize_db_error(e)}")
 
     try:
         with engine.begin() as conn:
@@ -52,7 +52,7 @@ def auto_migrate_schema():
             except Exception:
                 pass
     except Exception as e:
-        print(f"[!] auto_migrate_schema warning: {e}")
+        print(f"[!] auto_migrate_schema warning ({type(e).__name__}): {sanitize_db_error(e)}")
 
     # Backfill grocery_purchase_history from existing checked items if history table is empty
     try:
@@ -85,7 +85,7 @@ def auto_migrate_schema():
         finally:
             db.close()
     except Exception as e:
-        print(f"[!] auto_migrate_schema purchase history backfill note: {e}")
+        print(f"[!] auto_migrate_schema purchase history backfill note ({type(e).__name__}): {sanitize_db_error(e)}")
 
     # Startup repair check for corrupted watering logs (self-comparison / near-zero elapsed time)
     try:
@@ -97,4 +97,4 @@ def auto_migrate_schema():
         finally:
             db.close()
     except Exception as e:
-        print(f"[!] auto_migrate_schema plant repair note: {e}")
+        print(f"[!] auto_migrate_schema plant repair note ({type(e).__name__}): {sanitize_db_error(e)}")

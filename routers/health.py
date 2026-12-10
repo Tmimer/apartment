@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from database import SessionLocal, engine, get_db
+from database import SessionLocal, engine, get_db, sanitize_db_error
 from models.plants import AppConfig, WateringLog
 
 health_router = APIRouter(tags=["health"])
@@ -116,7 +116,7 @@ def healthcheck(request: Request, db: Session = Depends(get_db)):
         )
     except Exception as e:
         err_name = type(e).__name__
-        print(f"[!] Healthcheck DB failure ({err_name})")
+        print(f"[!] Healthcheck DB failure ({err_name}): {sanitize_db_error(e)}")
 
         if request.method == "HEAD":
             return Response(status_code=503)

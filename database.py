@@ -1,5 +1,6 @@
 import datetime
 import os
+import re
 from typing import Optional
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import make_url
@@ -49,6 +50,32 @@ def _normalize_database_url(raw_url: str) -> str:
     return url
 
 
+_URI_CRED_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9_+.-]*://[^:/@\s]+:)([^@\s]+)(@)")
+_BARE_CRED_RE = re.compile(r"([^\s/:@]+:)([^@\s]+)(@)")
+_DSN_PASSWORD_RE = re.compile(r"(?i)(password\s*=\s*)('[^']*'|\"[^\"]*\"|[^\s;]+)")
+
+
+def sanitize_db_error(exc: Exception, max_len: int = 300) -> str:
+    """Returns a single-line, credential-free summary of a DB exception for server logs."""
+    msg = re.sub(r"\s+", " ", str(exc) or type(exc).__name__).strip()
+    msg = _URI_CRED_RE.sub(r"\1***\3", msg)
+    msg = _BARE_CRED_RE.sub(r"\1***\3", msg)
+    msg = _DSN_PASSWORD_RE.sub(r"\1***", msg)
+
+    raw_url = (os.getenv("DATABASE_URL") or "").strip()
+    if raw_url:
+        try:
+            pw = make_url(_normalize_database_url(raw_url)).password
+            if pw and len(pw) >= 3:
+                msg = msg.replace(pw, "***")
+        except Exception:
+            pass
+
+    if len(msg) > max_len:
+        return msg[: max(0, max_len - 3)] + "..."
+    return msg
+
+
 def get_configured_engine(raw_url: Optional[str] = None):
     global db_connection_error
     url = _normalize_database_url(raw_url or os.getenv("DATABASE_URL") or "")
@@ -56,7 +83,9 @@ def get_configured_engine(raw_url: Optional[str] = None):
         try:
             if "postgresql" in url:
                 sa_url = make_url(url)
-                connect_args = {"connect_timeout": 10}
+                connect_args = {}
+                if "connect_timeout" not in sa_url.query:
+                    connect_args["connect_timeout"] = 10
                 host = (sa_url.host or "").lower()
                 if (
                     host not in ("", "localhost", "127.0.0.1", "::1")
@@ -83,7 +112,7 @@ def get_configured_engine(raw_url: Optional[str] = None):
                 return eng
         except Exception as e:
             db_connection_error = type(e).__name__
-            print(f"[!] Failed to configure PostgreSQL engine ({db_connection_error})")
+            print(f"[!] Failed to configure PostgreSQL engine ({db_connection_error}): {sanitize_db_error(e)}")
 
     # Fallback to local SQLite database
     sqlite_path = os.path.join(BASE_DIR, "plants_tracker.db")
