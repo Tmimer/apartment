@@ -11,7 +11,7 @@ jobs:
     steps:
       - name: Ping app health and verify database connectivity
         env:
-          HEALTH_URL: ${{ vars.APP_HEALTH_URL || 'https://tmimer-plants.onrender.com/health' }}
+          HEALTH_URL: ${{ vars.APP_HEALTH_URL || 'https://apartment-hub.onrender.com/health' }}
         run: |
           response=$(curl --silent --show-error \
             --max-time 90 \

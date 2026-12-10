@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: tmimer-plants
+    name: apartment-hub
     env: python
     plan: free
     region: frankfurt
@@ -8,6 +8,18 @@ services:
     startCommand: uvicorn plants_app:app --host 0.0.0.0 --port $PORT
     envVars:
       - key: DATABASE_URL
+        sync: false
+      - key: APP_PASSCODE
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: MISTRAL_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
         sync: false
       - key: GEMINI_MODEL
         value: gemini-3.8-flash

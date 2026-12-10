@@ -68,7 +68,7 @@ Supabase Free projects pause after **7 days** without real database activity, an
 
 - **Built-in GitHub Actions workflow**: [.github/workflows/keep-alive.yml](.github/workflows/keep-alive.yml) pings `/health` twice daily (`06:00` and `18:00` UTC) with a 90s timeout and retries. Each `/health` hit runs `SELECT 1` and periodically updates `last_keepalive_ping` in `app_config`, keeping Supabase active and alerting you if the database disconnects.
 - **External cronjob / UptimeRobot settings**:
-  - **URL**: `https://tmimer-plants.onrender.com/health`
+  - **URL**: `https://apartment-hub.onrender.com/health`
   - **Method**: `GET` or `HEAD`
   - **Timeout**: **≥ 60 seconds** (shorter timeouts like 10s or 30s will false-fail during Render cold starts)
   - **Schedule**: Every **10–14 minutes** to keep Render warm, or **once daily** if you only want to prevent Supabase from pausing.
@@ -92,7 +92,7 @@ Add any of `MISTRAL_API_KEY`, `GROQ_API_KEY`, or `OPENROUTER_API_KEY` in Render 
 
 1. Once Render finishes deployment, your app will have a live HTTPS URL:
    ```
-   https://tmimer-plants.onrender.com/plants
+   https://apartment-hub.onrender.com/plants
    ```
 2. Open that URL on your mobile phone browser (Chrome on Android, Safari on iOS).
 3. **PWA / Add to Home Screen**:
