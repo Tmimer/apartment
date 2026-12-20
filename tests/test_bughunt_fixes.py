@@ -308,3 +308,65 @@ def test_malformed_json_from_every_gemini_model_fails_over_to_mistral(monkeypatc
     )
     assert calls == ["g1", "g2"]
     assert provider == "mistral"
+
+
+# ---------- BUG-08: AI payer names in other casing / Hebrew must not flip the payer ----------
+@pytest.mark.parametrize("ai_payer,expected", [("tamir", "Tamir"), ("TAMIR", "Tamir"), ("תמיר", "Tamir"), ("mikush", "Mikush"), ("מיקוש", "Mikush"), ("someone", "Mikush")])
+def test_brain_dump_normalizes_ai_payer_names(api, monkeypatch, ai_payer, expected):
+    import routers.receipts as receipts_router
+
+    def fake_ai(**kwargs):
+        return {
+            "transcript": "Tamir paid 320 for electricity",
+            "items_to_add": [{"name": "Garlic", "category": "Produce", "for_member": ai_payer}],
+            "items_to_check_off": [],
+            "expenses_to_log": [{"description": "Electricity", "amount": 320, "category": "Electricity", "paid_by": ai_payer, "split_rule": "SHARED_50_50"}],
+            "summary_message": "",
+            "parser_mode": "gemini",
+        }
+
+    monkeypatch.setattr(receipts_router, "parse_brain_dump_with_gemini", fake_ai)
+    r = api.post("/api/brain-dump", json={"text": "x"}, headers={"X-Apartment-User": "Mikush"})
+    assert r.status_code == 200
+    assert r.json()["logged_expenses"][0]["paid_by"] == expected
+    from models.groceries import GroceryItem
+
+    db = api.Session()
+    try:
+        for_member = db.query(GroceryItem).filter(GroceryItem.name == "Garlic").one().for_member
+    finally:
+        db.close()
+    assert for_member == (None if ai_payer == "someone" else expected)
+
+
+# ---------- BUG-09: offline parser (used when AI is down) misread payers and amounts ----------
+@pytest.mark.parametrize("text,payer,amount,category", [
+    ("Mikush paid 50 for pizza", "Mikush", 50.0, None),
+    ("מיקוש שילמה 50 על פיצה", "Mikush", 50.0, None),
+    ("Tamir paid 320 for electricity", "Tamir", 320.0, "Electricity"),
+    ("paid 1,200 for rent", "Mikush", 1200.0, "Rent"),
+    ("rent 4,500", "Mikush", 4500.0, "Rent"),
+    ("חשמל 320 ש\"ח", "Mikush", 320.0, "Electricity"),
+    ("שילמתי 45 שקל על פיצה", "Mikush", 45.0, None),
+    ("log 320 for electricity paid by Tamir", "Tamir", 320.0, "Electricity"),
+])
+def test_local_brain_dump_parser_reads_payer_and_amount(text, payer, amount, category):
+    from services.gemini_service import parse_brain_dump_locally
+
+    out = parse_brain_dump_locally(text, "Mikush", [])
+    assert out["items_to_add"] == [], f"expense text was turned into grocery items: {out['items_to_add']}"
+    assert len(out["expenses_to_log"]) == 1
+    exp = out["expenses_to_log"][0]
+    assert (exp["paid_by"], exp["amount"]) == (payer, amount)
+    assert "שקל" not in exp["description"]
+    if category:
+        assert exp["category"] == category
+
+
+@pytest.mark.parametrize("text,item", [("water 6", "Water 6"), ("we're out of milk", "Milk"), ("2 kg tomatoes", "Tomatoes")])
+def test_local_brain_dump_parser_keeps_grocery_lines_as_items(text, item):
+    from services.gemini_service import parse_brain_dump_locally
+
+    out = parse_brain_dump_locally(text, "Tamir", [])
+    assert out["expenses_to_log"] == []
+    assert [i["name"].lower() for i in out["items_to_add"]] == [item.lower()]

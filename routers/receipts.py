@@ -132,6 +132,19 @@ def _upsert_learned_rule(
     return rule
 
 
+_MEMBER_ALIASES = {
+    "tamir": "Tamir", "תמיר": "Tamir",
+    "mikush": "Mikush", "מיקוש": "Mikush", "mika": "Mikush", "מיקה": "Mikush",
+}
+
+
+def _normalize_member_name(raw) -> Optional[str]:
+    """Maps AI/free-text names ('tamir', 'TAMIR', 'תמיר') to 'Tamir' / 'Mikush'; None when unknown."""
+    if not isinstance(raw, str):
+        return None
+    return _MEMBER_ALIASES.get(raw.strip().strip(".,!").lower())
+
+
 DUPLICATE_COMMIT_WINDOW_SECONDS = 10 * 60
 _RECEIPT_COMMIT_LOCK = threading.Lock()
 
@@ -836,7 +849,7 @@ async def execute_brain_dump(
                     category=aisle,
                     default_split=default_split,
                     typical_depletion_days=typical_days,
-                    for_member=add_it.get("for_member"),
+                    for_member=_normalize_member_name(add_it.get("for_member")),
                     is_checked=False,
                     added_by=active_user,
                     created_at=now,
@@ -855,7 +868,7 @@ async def execute_brain_dump(
         amt = float(exp.get("amount") or 0.0)
         if amt <= 0:
             continue
-        payer = exp.get("paid_by") if exp.get("paid_by") in ("Tamir", "Mikush") else active_user
+        payer = _normalize_member_name(exp.get("paid_by")) or active_user
         split_rule = exp.get("split_rule") if exp.get("split_rule") in ("SHARED_50_50", "MIKUSH_100", "TAMIR_100") else "SHARED_50_50"
         if split_rule == "SHARED_50_50":
             t_share = round(amt / 2.0, 2)
