@@ -58,3 +58,111 @@ def test_login_page_redirect_goes_through_safe_next_url():
     html = open(os.path.join(ROOT_DIR, "templates", "login.html"), encoding="utf-8").read()
     assert "window.location.href = safeNextUrl(" in html
     assert "window.location.href = nextUrl" not in html
+
+
+# ---------- shared app client for API-level regression tests ----------
+@pytest.fixture(scope="module")
+def api():
+    import tempfile
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from database import Base, get_db
+    from plants_app import app
+    from security import COOKIE_NAME, create_session_token
+
+    fd, path = tempfile.mkstemp(prefix="bughunt_", suffix=".db")
+    os.close(fd)
+    eng = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False})
+    Session = sessionmaker(bind=eng, autoflush=False, autocommit=False)
+    Base.metadata.create_all(bind=eng)
+
+    def _db():
+        db = Session()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _db
+    with TestClient(app) as c:
+        c.cookies.set(COOKIE_NAME, create_session_token())
+        c.Session = Session
+        yield c
+    app.dependency_overrides.clear()
+    eng.dispose()
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _clean_ledger_tables(request):
+    if "api" not in request.fixturenames:
+        yield
+        return
+    api = request.getfixturevalue("api")
+    from models.groceries import GroceryItem, GroceryPurchaseHistory
+    from models.ledger import LedgerSettlement, LedgerTransaction, ReceiptScan
+    from services.ai_provider import reset_provider_cooldowns
+
+    db = api.Session()
+    for model in (LedgerTransaction, LedgerSettlement, ReceiptScan, GroceryPurchaseHistory, GroceryItem):
+        db.query(model).delete()
+    db.commit()
+    db.close()
+    reset_provider_cooldowns()
+    yield
+
+
+# ---------- BUG-03: CORS must not hand the ledger to any website ----------
+def test_cors_does_not_reflect_foreign_origin_with_credentials(api):
+    r = api.get("/api/ledger/summary", headers={"Origin": "https://evil.example"})
+    assert r.status_code == 200
+    assert r.headers.get("access-control-allow-origin") is None
+    pre = api.options(
+        "/api/ledger/transactions",
+        headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"},
+    )
+    assert pre.headers.get("access-control-allow-origin") is None
+
+
+# ---------- BUG-04: passcode guessing is throttled ----------
+def test_login_is_throttled_after_repeated_wrong_passcodes():
+    from fastapi.testclient import TestClient
+    from plants_app import app
+    from routers.auth import LOGIN_MAX_FAILURES, reset_login_throttle
+    from security import APP_PASSCODE
+
+    reset_login_throttle()
+    c = TestClient(app)
+    try:
+        codes = [c.post("/api/auth/login", json={"passcode": f"wrong-{i}"}).status_code for i in range(LOGIN_MAX_FAILURES)]
+        assert set(codes) == {401}
+        blocked = c.post("/api/auth/login", json={"passcode": APP_PASSCODE})
+        assert blocked.status_code == 429
+        assert int(blocked.headers["retry-after"]) > 0
+
+        # A different client (right-most X-Forwarded-For hop) is not locked out by someone else's guesses
+        other = c.post("/api/auth/login", json={"passcode": APP_PASSCODE}, headers={"X-Forwarded-For": "spoofed, 203.0.113.9"})
+        assert other.status_code == 200
+    finally:
+        reset_login_throttle()
+
+
+def test_successful_login_clears_failure_count():
+    from fastapi.testclient import TestClient
+    from plants_app import app
+    from routers.auth import LOGIN_MAX_FAILURES, reset_login_throttle
+    from security import APP_PASSCODE
+
+    reset_login_throttle()
+    c = TestClient(app)
+    try:
+        for i in range(LOGIN_MAX_FAILURES - 1):
+            assert c.post("/api/auth/login", json={"passcode": f"typo-{i}"}).status_code == 401
+        assert c.post("/api/auth/login", json={"passcode": APP_PASSCODE}).status_code == 200
+        assert c.post("/api/auth/login", json={"passcode": "typo-again"}).status_code == 401
+    finally:
+        reset_login_throttle()

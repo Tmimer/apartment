@@ -1,4 +1,8 @@
 import os
+import threading
+import time
+from collections import deque
+from typing import Deque, Dict
 from fastapi import APIRouter, Request, Response, Form, HTTPException, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
@@ -19,14 +23,61 @@ class LoginRequest(BaseModel):
     passcode: str
 
 
+# ===================== PASSCODE BRUTE-FORCE THROTTLE =====================
+LOGIN_MAX_FAILURES = 10
+LOGIN_WINDOW_SECONDS = 15 * 60
+_login_failures: Dict[str, Deque[float]] = {}
+_login_lock = threading.Lock()
+
+
+def reset_login_throttle() -> None:
+    """Clears all failed-login counters (used by tests)."""
+    with _login_lock:
+        _login_failures.clear()
+
+
+def _login_client_key(request: Request) -> str:
+    # Behind Render's proxy request.client is the proxy; the right-most X-Forwarded-For hop is the
+    # address the proxy itself saw, which a client cannot spoof by sending its own header.
+    xff = request.headers.get("x-forwarded-for") or ""
+    hops = [h.strip() for h in xff.split(",") if h.strip()]
+    if hops:
+        return hops[-1]
+    return request.client.host if request.client else "unknown"
+
+
+def _recent_failures(key: str, now: float) -> Deque[float]:
+    q = _login_failures.setdefault(key, deque())
+    while q and now - q[0] > LOGIN_WINDOW_SECONDS:
+        q.popleft()
+    return q
+
+
 @auth_router.post("/api/auth/login")
-def api_login(payload: LoginRequest, response: Response):
+def api_login(payload: LoginRequest, request: Request, response: Response):
     """Validates passcode and sets persistent HTTP-only session cookie (30 days)."""
+    key = _login_client_key(request)
+    now = time.monotonic()
+    with _login_lock:
+        failures = _recent_failures(key, now)
+        if len(failures) >= LOGIN_MAX_FAILURES:
+            retry_after = max(1, int(LOGIN_WINDOW_SECONDS - (now - failures[0])))
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many wrong passcodes. Please wait a few minutes and try again.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
     if not verify_passcode(payload.passcode):
+        with _login_lock:
+            _recent_failures(key, now).append(now)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect passcode. Please try again."
         )
+
+    with _login_lock:
+        _login_failures.pop(key, None)
 
     token = get_expected_token()
     response.set_cookie(
