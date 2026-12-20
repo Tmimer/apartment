@@ -233,6 +233,20 @@
     // Initialize switcher state
     selectUser(activeProfile);
 
+    // Only follow same-origin paths after login: blocks "javascript:" URLs and off-site redirects
+    // such as "https://evil.example" or "//evil.example" smuggled in through ?next=.
+    function safeNextUrl(raw) {
+      const next = (raw || '').trim();
+      if (!next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) return '/';
+      try {
+        const resolved = new URL(next, window.location.origin);
+        if (resolved.origin !== window.location.origin) return '/';
+        return resolved.pathname + resolved.search + resolved.hash;
+      } catch (err) {
+        return '/';
+      }
+    }
+
     async function handleLogin(e) {
       e.preventDefault();
       const input = document.getElementById('passcode-input');
@@ -261,8 +275,7 @@
         // Store profile and redirect
         localStorage.setItem('apartment_user', activeProfile);
         const urlParams = new URLSearchParams(window.location.search);
-        const nextUrl = urlParams.get('next') || '/';
-        window.location.href = nextUrl;
+        window.location.href = safeNextUrl(urlParams.get('next'));
       } catch (err) {
         errBox.innerText = err.message;
         errBox.style.display = 'block';
