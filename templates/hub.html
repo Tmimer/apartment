@@ -7499,7 +7499,11 @@
     let brainDumpRecordTimer = null;
     let brainDumpRecordSeconds = 0;
     let brainDumpPreferSpeechFallback = false;
-    let brainDumpLang = localStorage.getItem('brain_dump_lang') || 'en-US';
+    // Rate limits are temporary: after this time, the mic goes back to AI voice instead of browser speech
+    let brainDumpSpeechFallbackUntil = 0;
+    // Browser-speech fallback language: a saved choice, else Hebrew on a Hebrew phone, else English
+    let brainDumpLang = localStorage.getItem('brain_dump_lang')
+      || (((navigator.language || '').toLowerCase().startsWith('he') || (navigator.language || '').toLowerCase().startsWith('iw')) ? 'he-IL' : 'en-US');
 
     function updateSoloShopperBtnUI() {
       const btn = document.getElementById('btn-solo-shopper-toggle');
@@ -7843,6 +7847,10 @@
         _startWebSpeechFallback('GEMINI_API_KEY not configured:');
         return;
       }
+      if (Date.now() < brainDumpSpeechFallbackUntil) {
+        _startWebSpeechFallback('AI voice busy:');
+        return;
+      }
 
       // Check MediaRecorder + getUserMedia availability
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function' || typeof MediaRecorder === 'undefined') {
@@ -8083,7 +8091,12 @@
             return;
           }
           if (isVoiceAudio && data && (data.error_code === 'GEMINI_API_KEY_MISSING' || data.error_code === 'AI_RATE_LIMITED')) {
-            brainDumpPreferSpeechFallback = true;
+            if (data.error_code === 'GEMINI_API_KEY_MISSING') {
+              brainDumpPreferSpeechFallback = true;
+            } else {
+              const waitSec = Math.min(300, Math.max(30, Number(data.retry_after_seconds) || 60));
+              brainDumpSpeechFallbackUntil = Date.now() + waitSec * 1000;
+            }
             const msg = data.error_code === 'AI_RATE_LIMITED'
               ? 'AI voice busy — falling back to browser Speech Recognition.'
               : 'No AI voice key configured — falling back to browser Speech Recognition.';

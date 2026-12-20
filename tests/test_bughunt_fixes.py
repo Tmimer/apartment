@@ -553,3 +553,12 @@ def test_recipe_units_and_category_headers_are_escaped():
     assert "${i.amount || ''} ${i.unit || ''}" not in html
     assert "${escapeHtml(i.amount || '')} ${escapeHtml(i.unit || '')}" in html
     assert "${escapeHtml(aisleLabels[cat] || cat)}" in html
+
+
+# ---------- BUG-14: voice fallback language and temporary rate-limit fallback ----------
+def test_voice_fallback_defaults_to_hebrew_on_hebrew_phone_and_rate_limit_is_temporary():
+    html = open(os.path.join(ROOT_DIR, "templates", "hub.html"), encoding="utf-8").read()
+    assert "let brainDumpLang = localStorage.getItem('brain_dump_lang') || 'en-US';" not in html
+    assert "startsWith('he')" in html and "? 'he-IL' : 'en-US'" in html
+    assert "brainDumpSpeechFallbackUntil = Date.now() + waitSec * 1000;" in html
+    assert "if (Date.now() < brainDumpSpeechFallbackUntil)" in html
