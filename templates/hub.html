@@ -8389,9 +8389,13 @@
       renderReceiptReview();
     }
 
+    let isCommittingReceipt = false;
     async function commitReviewedReceipt() {
-      if (!currentReceiptReview) return;
+      if (!currentReceiptReview || isCommittingReceipt) return;
       const paidBy = document.getElementById('receipt-paid-by').value || 'Tamir';
+      const commitBtn = document.getElementById('btn-commit-receipt');
+      isCommittingReceipt = true;
+      if (commitBtn) commitBtn.disabled = true;
 
       try {
         const res = await fetch('/api/receipts/commit', {
@@ -8417,6 +8421,9 @@
         await loadGroceries();
       } catch (err) {
         alert(err.message);
+      } finally {
+        isCommittingReceipt = false;
+        if (commitBtn) commitBtn.disabled = false;
       }
     }
 
@@ -8618,7 +8625,9 @@
       openModal('ledger-expense-modal');
     }
 
+    let isSubmittingLedgerExpense = false;
     async function submitLedgerExpense() {
+      if (isSubmittingLedgerExpense) return;
       const desc = document.getElementById('tx-input-desc').value.trim();
       const amount = parseFloat(document.getElementById('tx-input-amount').value);
       const category = document.getElementById('tx-input-category').value;
@@ -8630,6 +8639,7 @@
         return;
       }
 
+      isSubmittingLedgerExpense = true;
       try {
         const res = await fetch('/api/ledger/transactions', {
           method: 'POST',
@@ -8651,6 +8661,8 @@
         loadLedgerSummary();
       } catch (err) {
         alert(err.message);
+      } finally {
+        isSubmittingLedgerExpense = false;
       }
     }
 

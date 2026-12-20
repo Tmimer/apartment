@@ -1,5 +1,6 @@
 import json
 import base64
+import threading
 import datetime
 from typing import Optional, List, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form
@@ -129,6 +130,49 @@ def _upsert_learned_rule(
     )
     db.add(rule)
     return rule
+
+
+DUPLICATE_COMMIT_WINDOW_SECONDS = 10 * 60
+_RECEIPT_COMMIT_LOCK = threading.Lock()
+
+
+def _receipt_fingerprint(items: List[dict]) -> List[tuple]:
+    """Stable identity of a committed receipt that ignores volatile fields like matched grocery ids."""
+    return [
+        (
+            normalize_item_key(str(it.get("raw_name") or "")),
+            round(float(it.get("net_price") or 0.0), 2),
+            it.get("split_rule"),
+        )
+        for it in items
+    ]
+
+
+def _find_recent_duplicate_scan(db: Session, merchant: str, paid_by: str, total_amount: float, final_items: List[dict], now):
+    since = now - datetime.timedelta(seconds=DUPLICATE_COMMIT_WINDOW_SECONDS)
+    candidates = (
+        db.query(ReceiptScan)
+        .filter(
+            ReceiptScan.created_at >= since,
+            ReceiptScan.paid_by == paid_by,
+            ReceiptScan.merchant_name == merchant,
+        )
+        .all()
+    )
+    target = _receipt_fingerprint(final_items)
+    for scan in candidates:
+        if abs(float(scan.total_amount or 0.0) - float(total_amount)) > 0.005:
+            continue
+        try:
+            previous_items = json.loads(scan.items_json or "[]")
+        except ValueError:
+            continue
+        if _receipt_fingerprint(previous_items) == target:
+            tx = db.query(LedgerTransaction).filter(LedgerTransaction.receipt_scan_id == scan.id).first()
+            if tx is None:
+                continue  # its ledger entry was deleted on purpose, so committing again is legitimate
+            return scan, tx
+    return None
 
 
 def _decode_base64_image(raw_b64: str) -> bytes:
@@ -393,6 +437,12 @@ def commit_reviewed_receipt(
     3. Auto-crosses off matching items currently on the active Grocery List.
     4. Logs non-deposit items to grocery_purchase_history for Depletion Radar.
     """
+    # Serialize commits so two simultaneous taps cannot both pass the duplicate check below
+    with _RECEIPT_COMMIT_LOCK:
+        return _commit_reviewed_receipt_locked(payload, request, db)
+
+
+def _commit_reviewed_receipt_locked(payload: ReceiptCommitPayload, request: Request, db: Session) -> dict:
     active_user = get_active_profile(request)
     now = utc_now()
 
@@ -425,6 +475,31 @@ def commit_reviewed_receipt(
         active_grocery_items=active_groceries,
     )
     totals = calculate_receipt_totals(final_items, paid_by=payload.paid_by)
+
+    if not final_items or totals["total_amount"] <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="This receipt has no priced items, so nothing was added to the ledger. Rescan or paste the receipt text.",
+        )
+
+    merchant = (payload.merchant_name or "Supermarket Receipt").strip()
+
+    # A double-tap on Commit (or a retried request on a slow connection) must not log the same receipt twice
+    duplicate = _find_recent_duplicate_scan(db, merchant, payload.paid_by, totals["total_amount"], final_items, now)
+    if duplicate is not None:
+        dup_scan, dup_tx = duplicate
+        db.rollback()  # drop learned-rule upserts from this repeated request; the first commit saved them
+        return {
+            "status": "ok",
+            "duplicate": True,
+            "receipt_scan_id": dup_scan.id,
+            "transaction_id": dup_tx.id,
+            "totals": totals,
+            "saved_rules_count": 0,
+            "auto_checked_items": [],
+            "message": f"Already saved {merchant} (₪{totals['total_amount']:.2f}) a moment ago, so it was not added twice.",
+            "summary": compute_ledger_balance(db),
+        }
 
     # Auto-cross off matching active grocery list items
     checked_off_names: List[str] = []
@@ -460,7 +535,6 @@ def commit_reviewed_receipt(
                 purchased_at=now,
             )
 
-    merchant = (payload.merchant_name or "Supermarket Receipt").strip()
     scan = ReceiptScan(
         merchant_name=merchant,
         receipt_type=payload.receipt_type or "supermarket",

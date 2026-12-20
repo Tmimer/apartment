@@ -166,3 +166,76 @@ def test_successful_login_clears_failure_count():
         assert c.post("/api/auth/login", json={"passcode": "typo-again"}).status_code == 401
     finally:
         reset_login_throttle()
+
+
+# ---------- BUG-05 / BUG-06: duplicate and empty receipt commits ----------
+def _commit_payload(**overrides):
+    payload = {
+        "merchant_name": "Test Market",
+        "receipt_type": "supermarket",
+        "paid_by": "Tamir",
+        "items": [
+            {"raw_name": "חלב 3%", "gross_price": 6.90, "net_price": 6.90, "quantity": 1},
+            {"raw_name": "לחם", "gross_price": 9.90, "net_price": 9.90, "quantity": 1},
+        ],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _ledger_rows(api):
+    from models.ledger import LedgerTransaction, ReceiptScan
+
+    db = api.Session()
+    try:
+        return db.query(LedgerTransaction).count(), db.query(ReceiptScan).count()
+    finally:
+        db.close()
+
+
+def test_double_commit_of_same_receipt_logs_it_once(api):
+    first = api.post("/api/receipts/commit", json=_commit_payload())
+    second = api.post("/api/receipts/commit", json=_commit_payload())
+    assert first.status_code == 200 and second.status_code == 200
+    assert second.json()["duplicate"] is True
+    assert second.json()["transaction_id"] == first.json()["transaction_id"]
+    assert _ledger_rows(api) == (1, 1)
+    assert api.get("/api/ledger/summary").json()["net_balance"] == 8.40
+
+
+def test_concurrent_double_tap_commit_logs_once(api):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: api.post("/api/receipts/commit", json=_commit_payload()).status_code, range(2)))
+    assert results == [200, 200]
+    assert _ledger_rows(api) == (1, 1)
+
+
+def test_different_receipt_or_payer_is_not_treated_as_duplicate(api):
+    assert api.post("/api/receipts/commit", json=_commit_payload()).status_code == 200
+    assert api.post("/api/receipts/commit", json=_commit_payload(paid_by="Mikush")).json().get("duplicate") is None
+    other_items = [{"raw_name": "חלב 3%", "gross_price": 7.90, "net_price": 7.90, "quantity": 1}]
+    assert api.post("/api/receipts/commit", json=_commit_payload(items=other_items)).json().get("duplicate") is None
+    assert _ledger_rows(api) == (3, 3)
+
+
+def test_recommit_after_deleting_ledger_entry_is_allowed(api):
+    tx_id = api.post("/api/receipts/commit", json=_commit_payload()).json()["transaction_id"]
+    assert api.delete(f"/api/ledger/transactions/{tx_id}").status_code == 200
+    again = api.post("/api/receipts/commit", json=_commit_payload())
+    assert again.status_code == 200 and again.json().get("duplicate") is None
+    assert _ledger_rows(api)[0] == 1
+
+
+@pytest.mark.parametrize("items", [[], [{"raw_name": "שקית", "gross_price": 0, "net_price": 0}]])
+def test_commit_with_no_priced_items_is_refused(api, items):
+    r = api.post("/api/receipts/commit", json=_commit_payload(items=items))
+    assert r.status_code == 400
+    assert _ledger_rows(api) == (0, 0)
+
+
+def test_hub_guards_receipt_commit_and_expense_against_double_tap():
+    html = open(os.path.join(ROOT_DIR, "templates", "hub.html"), encoding="utf-8").read()
+    assert "if (!currentReceiptReview || isCommittingReceipt) return;" in html
+    assert "if (isSubmittingLedgerExpense) return;" in html
