@@ -1024,6 +1024,11 @@ def parse_receipt_text_locally(
     }
 
 
+# Currency words after an amount: ₪, ש"ח / ש״ח / שח, שקל / שקלים, shekel(s), NIS, ILS
+_CUR = r"(?:₪|ש[\"״]ח|שח|שקלים|שקל|shekels|shekel|nis|ils)"
+_THOUSANDS_SEP_RE = re.compile(r"(?<![\d,.])\d{1,3}(?:,\d{3})+(?![\d,])")
+
+
 def _infer_expense_category(desc: str) -> str:
     norm = normalize_item_key(desc)
     for cat, keywords in _EXPENSE_CATEGORY_MAP:
@@ -1114,6 +1119,10 @@ def parse_brain_dump_locally(
             "parser_mode": "local_fallback",
         }
 
+    # Spoken/typed amounts often carry thousands separators ("rent 4,500", "paid 1,200 for rent");
+    # drop them up front so "1,200" is one amount instead of "1" plus a stray ",200".
+    raw_text = _THOUSANDS_SEP_RE.sub(lambda m: m.group(0).replace(",", ""), raw_text)
+
     # Normalize line breaks and split into intent clauses while preserving "milk and eggs for 45"
     clauses = re.split(
         r"(?:[\n;]+|(?<!\d)\.(?!\d)\s+|,\s+(?:(?:and|וגם)\s+)?|\s+(?:and|וגם)\s+(?=(?:log|paid|spent|bought|got|we'?re\s+out|out\s+of|need|add|check|purchased|קניתי|קנינו|צריך|נגמר|שילמתי|הוסף)\b|\d+\s+(?:for|on|על|עבור|ל)\b))",
@@ -1130,13 +1139,18 @@ def parse_brain_dump_locally(
         flags=re.IGNORECASE,
     )
     paid_by_re = re.compile(r"\b(?:paid\s+by|שולם\s+ע\"י|שילם|שילמה)\s+(tamir|mikush|תמיר|מיקוש)\b", flags=re.IGNORECASE)
-    for_amount_re = re.compile(r"(?:^|\s)(?:for|ב-?|עבור|בעלות)\s*(?:₪|nis|ils)?\s*(\d+(?:\.\d+)?)\s*(?:₪|ש\"ח|שח|nis|ils)?$", flags=re.IGNORECASE)
+    payer_first_re = re.compile(r"^(?:and\s+)?(tamir|mikush|תמיר|מיקוש)\s+(paid|spent|שילם|שילמה|שילמו)\b", flags=re.IGNORECASE)
+    bill_amount_last_re = re.compile(
+        r"^(?:and\s+)?(.+?)\s*[-:]?\s*(?:₪|nis|ils)?\s*(\d+(?:\.\d+)?)\s*(" + _CUR + r")?$",
+        flags=re.IGNORECASE,
+    )
+    for_amount_re = re.compile(r"(?:^|\s)(?:for|ב-?|עבור|בעלות)\s*(?:₪|nis|ils)?\s*(\d+(?:\.\d+)?)\s*" + _CUR + r"?$", flags=re.IGNORECASE)
     standalone_expense_re = re.compile(
-        r"^(?:and\s+)?(?:log|paid|spent|added|add|record|שילמתי|הוצאתי|רשום|להוסיף)?\s*(?:₪|nis|ils)?\s*(\d+(?:\.\d+)?)\s*(?:₪|ש\"ח|שח|nis|ils)?\s+(?:for|on|to|על|עבור|ל)?\s*(.+)$",
+        r"^(?:and\s+)?(?:log|paid|spent|added|add|record|שילמתי|שילם|שילמה|הוצאתי|רשום|להוסיף)?\s*(?:₪|nis|ils)?\s*(\d+(?:\.\d+)?)\s*" + _CUR + r"?\s+(?:for|on|to|על|עבור|ל)?\s*(.+)$",
         flags=re.IGNORECASE,
     )
     trailing_expense_re = re.compile(
-        r"^(?:and\s+)?(?:log|paid|spent|שילמתי)\s+(.+?)\s+(?:for|ב-?|ב)?\s*(?:₪|nis|ils)?\s*(\d+(?:\.\d+)?)\s*(?:₪|ש\"ח|שח|nis|ils)?$",
+        r"^(?:and\s+)?(?:log|paid|spent|שילמתי|שילם|שילמה)\s+(.+?)\s+(?:for|ב-?|ב)?\s*(?:₪|nis|ils)?\s*(\d+(?:\.\d+)?)\s*" + _CUR + r"?$",
         flags=re.IGNORECASE,
     )
 
@@ -1152,6 +1166,12 @@ def parse_brain_dump_locally(
             p_tok = m_payer.group(1).lower()
             paid_by = "Mikush" if p_tok in ("mikush", "מיקוש") else "Tamir"
             clause = (clause[:m_payer.start()] + " " + clause[m_payer.end():]).strip(" ,.")
+        else:
+            m_payer_first = payer_first_re.match(clause)
+            if m_payer_first:
+                p_tok = m_payer_first.group(1).lower()
+                paid_by = "Mikush" if p_tok in ("mikush", "מיקוש") else "Tamir"
+                clause = clause[m_payer_first.start(2):].strip(" ,.")
 
         # Case 1: Check-off clause ("Bought milk and eggs for 45" / "קניתי חלב ב-12")
         if check_prefix_re.match(clause):
@@ -1192,7 +1212,8 @@ def parse_brain_dump_locally(
             # Guard: do NOT misclassify grocery quantity prefixes like "2 kg tomatoes" or "3 avocados"
             # as expenses unless currency symbol/expense verb/for/on/expense keyword is explicitly present!
             has_expense_cue = bool(
-                re.search(r"\b(?:for|on|to|על|עבור|log|paid|spent|שילמתי|הוצאתי|₪|ש\"ח|שח|nis|ils)\b", clause, re.IGNORECASE)
+                re.search(r"\b(?:for|on|to|על|עבור|log|paid|spent|שילמתי|שילם|שילמה|הוצאתי|ש\"ח|שח|שקל|שקלים|shekels?|nis|ils)\b", clause, re.IGNORECASE)
+                or "₪" in clause
                 or _infer_expense_category(desc_raw) != "Other"
             )
             if has_expense_cue and amt > 0 and desc_raw:
@@ -1213,6 +1234,25 @@ def parse_brain_dump_locally(
             amt = float(m_texp.group(2))
             if amt > 0 and desc_raw:
                 cat = _infer_expense_category(desc_raw)
+                clean_desc = desc_raw if re.search(r"[\u0590-\u05ff]", desc_raw) else desc_raw.title()
+                expenses_to_log.append({
+                    "description": clean_desc,
+                    "amount": amt,
+                    "category": cat,
+                    "paid_by": paid_by,
+                    "split_rule": "SHARED_50_50",
+                })
+                continue
+
+        # Case 2c: Bill name then amount ("rent 4500", "חשמל 320 ש\"ח"). Groceries and water stay
+        # items unless a currency word is present, since "water 6" usually means six bottles.
+        m_bill = bill_amount_last_re.match(clause)
+        if m_bill and not add_prefix_re.match(clause):
+            desc_raw = m_bill.group(1).strip(" ,.-:")
+            amt = float(m_bill.group(2))
+            cat = _infer_expense_category(desc_raw)
+            has_currency = bool(m_bill.group(3)) or "₪" in clause
+            if amt > 0 and desc_raw and (has_currency or cat not in ("Other", "Groceries", "Water")):
                 clean_desc = desc_raw if re.search(r"[\u0590-\u05ff]", desc_raw) else desc_raw.title()
                 expenses_to_log.append({
                     "description": clean_desc,
