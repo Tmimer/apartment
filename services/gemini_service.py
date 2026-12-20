@@ -935,7 +935,8 @@ def parse_receipt_text_locally(
         is_discount = any(norm_line.startswith(pref) for pref in DISCOUNT_PREFIXES) or ("הנחת" in norm_line)
         if not is_discount and any(tok in norm_line for tok in _RECEIPT_SUMMARY_TOKENS):
             m_tot = trailing_price_re.search(line)
-            if m_tot and ("סה\"כ" in norm_line or "סך הכל" in norm_line or "total" in norm_line):
+            # normalize_item_key strips quote marks, so the printed 'סה"כ' arrives here as 'סהכ'
+            if m_tot and ("סהכ" in norm_line or "סך הכל" in norm_line or "total" in norm_line) and "לפני" not in norm_line:
                 num_str = re.sub(r"[^\d.-]", "", m_tot.group(1))
                 try:
                     printed_total = abs(float(num_str))
