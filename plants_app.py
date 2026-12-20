@@ -71,14 +71,23 @@ app = FastAPI(
     lifespan=app_lifespan
 )
 
-# CORS setup for mobile web views
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# CORS: the hub and its PWA are served from the same origin as the API, so no cross-origin
+# access is needed. allow_origins=["*"] with allow_credentials=True made Starlette echo ANY
+# Origin back with Access-Control-Allow-Credentials, i.e. any website could read the ledger
+# with the user's cookie. Extra origins can be allowed explicitly via CORS_ALLOWED_ORIGINS.
+CORS_ALLOWED_ORIGINS = [
+    o.strip().rstrip("/")
+    for o in (os.getenv("CORS_ALLOWED_ORIGINS") or "").split(",")
+    if o.strip() and o.strip() != "*"
+]
+if CORS_ALLOWED_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=CORS_ALLOWED_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 
 # ===================== AUTHENTICATION GATE MIDDLEWARE =====================
