@@ -2980,6 +2980,7 @@
             </div>
           </div>
 
+          <div id="receipt-warnings-banner" class="bidi-text" dir="auto" style="display:none; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.45); border-radius:var(--radius-sm); padding:7px 10px; font-size:0.76rem; color:#fde68a; white-space:pre-line;"></div>
           <div id="receipt-net-impact-banner" style="background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.35); border-radius:var(--radius-sm); padding:7px 10px; font-size:0.78rem; font-weight:700; color:var(--sky); text-align:center;"></div>
 
           <div id="receipt-matched-groceries-banner" style="display:none; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.35); border-radius:var(--radius-sm); padding:7px 10px; font-size:0.75rem; color:#a7f3d0;"></div>
@@ -8288,7 +8289,15 @@
       const reviewEl = document.getElementById('receipt-review-container');
       const commitBtn = document.getElementById('btn-commit-receipt');
       reviewEl.style.display = 'flex';
-      commitBtn.style.display = 'inline-block';
+      // Nothing to commit for a photo that is not a receipt; the warning below explains why
+      commitBtn.style.display = (currentReceiptReview.items || []).length ? 'inline-block' : 'none';
+
+      const warnEl = document.getElementById('receipt-warnings-banner');
+      if (warnEl) {
+        const warnings = Array.isArray(currentReceiptReview.warnings) ? currentReceiptReview.warnings : [];
+        warnEl.style.display = warnings.length ? 'block' : 'none';
+        warnEl.innerText = warnings.map(w => `⚠️ ${w}`).join('\n');
+      }
 
       const totals = currentReceiptReview.totals || {};
       document.getElementById('receipt-merchant-name').innerText = currentReceiptReview.merchant_name || 'Supermarket Receipt';

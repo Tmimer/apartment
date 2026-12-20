@@ -190,6 +190,31 @@ def _find_recent_duplicate_scan(db: Session, merchant: str, paid_by: str, total_
     return None
 
 
+PRINTED_TOTAL_TOLERANCE = 1.0  # ILS; small gaps come from rounding or a skipped bag fee
+
+
+def _receipt_review_warnings(items: List[dict], totals: dict, printed_total, currency) -> List[str]:
+    """Plain-language warnings shown above the receipt review so a misread receipt is not committed silently."""
+    warnings: List[str] = []
+    if not items:
+        warnings.append("No items were found. Is this a receipt? Try a sharper, well-lit photo or paste the receipt text.")
+    cur = (currency or "ILS").strip().upper()
+    if cur not in ("ILS", "NIS", "₪", "SHEKEL", "SHEKELS"):
+        warnings.append(f"This receipt looks like it is in {cur}, but the ledger records shekels. Convert the amounts before committing.")
+    try:
+        printed = float(printed_total) if printed_total is not None else None
+    except (TypeError, ValueError):
+        printed = None
+    if printed is not None and printed > 0 and items:
+        diff = round(printed - float(totals.get("total_amount") or 0.0), 2)
+        if abs(diff) > PRINTED_TOTAL_TOLERANCE:
+            warnings.append(
+                f"The receipt's printed total is ₪{printed:.2f} but the items add up to ₪{float(totals.get('total_amount') or 0.0):.2f} "
+                f"({'₪%.2f missing' % diff if diff > 0 else '₪%.2f extra' % abs(diff)}). Some lines may have been misread; check before committing."
+            )
+    return warnings
+
+
 def _upload_limit_bytes() -> int:
     raw = (os.getenv("MAX_UPLOAD_MB") or "").strip()
     try:
@@ -331,6 +356,7 @@ async def parse_receipt_endpoint(
         totals = calculate_receipt_totals(enriched, paid_by=active_user)
         return {
             "status": "ok",
+            "warnings": _receipt_review_warnings(enriched, totals, None, "ILS"),
             "merchant_name": merchant_name or "Supermarket Receipt",
             "receipt_type": receipt_type or "supermarket",
             "receipt_date": datetime.date.today().isoformat(),
@@ -357,6 +383,7 @@ async def parse_receipt_endpoint(
         return {
             "status": "ok",
             **parsed,
+            "warnings": _receipt_review_warnings(parsed["items"], totals, parsed.get("printed_total"), parsed.get("currency")),
             "paid_by": active_user,
             "totals": totals,
             "matched_grocery_items": [
@@ -415,6 +442,7 @@ async def parse_receipt_endpoint(
     return {
         "status": "ok",
         **parsed,
+        "warnings": _receipt_review_warnings(parsed["items"], totals, parsed.get("printed_total"), parsed.get("currency")),
         "paid_by": active_user,
         "totals": totals,
         "matched_grocery_items": [

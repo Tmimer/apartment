@@ -456,3 +456,48 @@ def test_brain_dump_audio_over_limit_is_rejected(api, ai_spy, monkeypatch):
     r = api.post("/api/brain-dump", files={"file": ("v.webm", b"0" * (1024 * 1024 + 10), "audio/webm")})
     assert r.status_code == 413
     assert ai_spy == []
+
+
+# ---------- BUG-11: receipt review warns about misread totals, foreign currency and non-receipts ----------
+def test_local_text_parser_reads_hebrew_printed_total():
+    from services.gemini_service import parse_receipt_text_locally
+
+    parsed = parse_receipt_text_locally("שופרסל\nחלב 3% 6.90\nלחם 9.90\nסה\"כ 16.80")
+    assert parsed["printed_total"] == 16.80
+
+
+def test_text_receipt_with_missing_line_warns_about_printed_total(api):
+    r = api.post("/api/receipts/parse", json={"receipt_text": "שופרסל\nחלב 3% 6.90\nלחם 9.90\nסה\"כ 26.80"})
+    assert r.status_code == 200
+    warnings = r.json()["warnings"]
+    assert len(warnings) == 1 and "26.80" in warnings[0] and "16.80" in warnings[0]
+
+
+def test_text_receipt_matching_printed_total_has_no_warnings(api):
+    r = api.post("/api/receipts/parse", json={"receipt_text": "שופרסל\nחלב 3% 6.90\nלחם 9.90\nסה\"כ 16.80"})
+    assert r.json()["warnings"] == []
+
+
+def test_ai_receipt_in_foreign_currency_and_non_receipt_are_flagged(api, monkeypatch):
+    import services.gemini_service as gemini_service
+
+    replies = iter([
+        ({"merchant_name": "Duty Free", "currency": "USD", "printed_total": 12.0,
+          "items": [{"raw_name": "Chocolate", "normalized_name": "chocolate", "net_price": 12.0}]}, "gemini", "m"),
+        ({"merchant_name": "Supermarket Receipt", "items": []}, "gemini", "m"),
+    ])
+    monkeypatch.setattr(gemini_service, "generate_structured_multimodal", lambda **kw: next(replies))
+
+    usd = api.post("/api/receipts/parse", files={"file": ("r.jpg", b"\xff\xd8\xff", "image/jpeg")}).json()
+    assert any("USD" in w for w in usd["warnings"])
+    assert not any("printed total" in w for w in usd["warnings"])
+
+    cat_photo = api.post("/api/receipts/parse", files={"file": ("cat.jpg", b"\xff\xd8\xff", "image/jpeg")}).json()
+    assert any("No items were found" in w for w in cat_photo["warnings"])
+
+
+def test_hub_renders_receipt_warnings_and_hides_commit_for_empty_receipt():
+    html = open(os.path.join(ROOT_DIR, "templates", "hub.html"), encoding="utf-8").read()
+    assert 'id="receipt-warnings-banner"' in html
+    assert "currentReceiptReview.warnings" in html
+    assert "commitBtn.style.display = (currentReceiptReview.items || []).length ? 'inline-block' : 'none';" in html
