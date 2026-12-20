@@ -47,6 +47,8 @@ Configure these in Render or your local `.env`:
 | `GROQ_API_KEY` | Optional free Groq key (`whisper-large-v3-turbo` audio + Llama 4 vision) | *Unset* |
 | `GROQ_WHISPER_LANGUAGE` | Optional ISO-639-1 language override for Whisper (unset = auto-detect Hebrew/English) | *Unset (auto)* |
 | `OPENROUTER_API_KEY` | Optional OpenRouter backup API key | *Unset* |
+| `MAX_UPLOAD_MB` | Largest receipt photo / voice upload accepted, in MB | `15` |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated extra origins allowed to call the API with cookies (the hub itself never needs this) | *Unset (no CORS)* |
 
 ---
 
