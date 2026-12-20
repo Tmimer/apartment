@@ -6,6 +6,9 @@ from typing import Optional
 from fastapi import FastAPI, Request, Response, status
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+import math
 
 from database import engine, SessionLocal, Base, sanitize_db_error
 from models import (
@@ -87,6 +90,28 @@ if CORS_ALLOWED_ORIGINS:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+    )
+
+
+# ===================== VALIDATION ERRORS =====================
+def _json_safe(value):
+    """Replaces Infinity/NaN (which JSON cannot encode) with strings, recursively."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    # FastAPI's default handler echoes the rejected input back; an "Infinity" amount then
+    # crashed the error response itself with HTTP 500 instead of returning a clean 422.
+    return JSONResponse(
+        status_code=422,
+        content={"detail": _json_safe(jsonable_encoder(exc.errors(), custom_encoder={float: lambda f: f if math.isfinite(f) else str(f)}))},
     )
 
 

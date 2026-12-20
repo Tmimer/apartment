@@ -501,3 +501,47 @@ def test_hub_renders_receipt_warnings_and_hides_commit_for_empty_receipt():
     assert 'id="receipt-warnings-banner"' in html
     assert "currentReceiptReview.warnings" in html
     assert "commitBtn.style.display = (currentReceiptReview.items || []).length ? 'inline-block' : 'none';" in html
+
+
+# ---------- BUG-12: ledger amounts must be finite and CUSTOM shares must add up ----------
+def _tx(api, **fields):
+    body = {"description": "Groceries", "total_amount": 100, "paid_by": "Tamir"}
+    body.update(fields)
+    return api.post("/api/ledger/transactions", json=body)
+
+
+@pytest.mark.parametrize("shares", [{"tamir_share": 30, "mikush_share": 30}, {"tamir_share": 150, "mikush_share": -50}, {"tamir_share": 120}])
+def test_custom_split_shares_must_add_up_to_total(api, shares):
+    r = _tx(api, split_rule="CUSTOM", **shares)
+    assert r.status_code == 422
+    assert api.get("/api/ledger/summary").json()["unsettled_count"] == 0
+
+
+def test_custom_split_with_one_share_fills_in_the_other(api):
+    r = _tx(api, split_rule="CUSTOM", tamir_share=30)
+    assert r.status_code == 200
+    tx = r.json()["transaction"]
+    assert (tx["tamir_share"], tx["mikush_share"]) == (30.0, 70.0)
+    assert api.get("/api/ledger/summary").json()["net_balance"] == 70.0
+
+
+def test_valid_custom_split_is_accepted(api):
+    r = _tx(api, split_rule="CUSTOM", tamir_share=33.33, mikush_share=66.67)
+    assert r.status_code == 200
+
+
+@pytest.mark.parametrize("raw", ["Infinity", "NaN", "-Infinity"])
+def test_non_finite_amounts_are_rejected_and_summary_keeps_working(api, raw):
+    body = '{"description":"x","paid_by":"Tamir","total_amount":%s}' % raw
+    r = api.post("/api/ledger/transactions", content=body, headers={"content-type": "application/json"})
+    assert r.status_code == 422
+    settle = api.post("/api/ledger/settle", content='{"amount":%s}' % raw, headers={"content-type": "application/json"})
+    assert settle.status_code in (400, 422)
+    assert api.get("/api/ledger/summary").status_code == 200
+
+
+def test_settled_by_must_be_a_household_member_and_texts_fit_columns(api):
+    assert _tx(api).status_code == 200
+    assert api.post("/api/ledger/settle", json={"settled_by": "Mallory"}).status_code == 422
+    assert _tx(api, description="x" * 256).status_code == 422
+    assert api.post("/api/ledger/settle", json={"settled_by": "Mikush"}).status_code == 200

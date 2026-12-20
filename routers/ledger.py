@@ -5,7 +5,7 @@ import datetime
 from typing import Optional, List, Literal, Dict
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File, Form, status
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
 from database import get_db, utc_now
@@ -35,29 +35,45 @@ _DATE_NIGHT_CATEGORIES = {
 
 
 # ===================== PYDANTIC SCHEMAS =====================
+# Money fields reject Infinity/NaN: JSON "Infinity" was accepted, stored as inf/NaN shares, and then
+# broke every later balance response. Text lengths match the database column sizes.
 class LedgerTransactionCreate(BaseModel):
-    description: str = Field(..., min_length=1)
-    category: Optional[str] = "Other"
+    description: str = Field(..., min_length=1, max_length=255)
+    category: Optional[str] = Field("Other", max_length=50)
     paid_by: Literal["Tamir", "Mikush"] = "Tamir"
-    total_amount: float = Field(..., gt=0)
+    total_amount: float = Field(..., gt=0, allow_inf_nan=False)
     split_rule: Literal["SHARED_50_50", "MIKUSH_100", "TAMIR_100", "CUSTOM"] = "SHARED_50_50"
-    tamir_share: Optional[float] = None
-    mikush_share: Optional[float] = None
-    source_type: Optional[str] = "manual"
+    tamir_share: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
+    mikush_share: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
+    source_type: Optional[str] = Field("manual", max_length=30)
     transaction_date: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _custom_shares_must_add_up(self):
+        if self.split_rule != "CUSTOM":
+            return self
+        total = round(float(self.total_amount), 2)
+        given = [s for s in (self.tamir_share, self.mikush_share) if s is not None]
+        if len(given) == 2 and abs(round(given[0] + given[1], 2) - total) > 0.01:
+            raise ValueError(
+                f"Custom shares must add up to the total: {given[0]:.2f} + {given[1]:.2f} != {total:.2f}"
+            )
+        if len(given) == 1 and given[0] > total + 0.005:
+            raise ValueError(f"A custom share ({given[0]:.2f}) cannot be larger than the total ({total:.2f})")
+        return self
 
 
 class InitialBalancePayload(BaseModel):
     ahead_user: Literal["Tamir", "Mikush"]
-    amount: float = Field(..., ge=0)
+    amount: float = Field(..., ge=0, allow_inf_nan=False)
     mode: Literal["replace_starting", "add_adjustment"] = "replace_starting"
-    note: Optional[str] = "Starting balance migration"
+    note: Optional[str] = Field("Starting balance migration", max_length=255)
 
 
 class SettleUpPayload(BaseModel):
-    amount: Optional[float] = None
-    note: Optional[str] = None
-    settled_by: Optional[str] = None
+    amount: Optional[float] = Field(None, allow_inf_nan=False)
+    note: Optional[str] = Field(None, max_length=255)
+    settled_by: Optional[Literal["Tamir", "Mikush"]] = None
 
 
 class SplitwiseCsvJsonPayload(BaseModel):
@@ -149,9 +165,15 @@ def _resolve_shares(payload: LedgerTransactionCreate) -> tuple[float, float]:
         return 0.0, total
     if payload.split_rule == "TAMIR_100":
         return total, 0.0
-    # CUSTOM
+    # CUSTOM (the payload validator guarantees the shares add up to the total)
     if payload.tamir_share is not None and payload.mikush_share is not None:
         return round(float(payload.tamir_share), 2), round(float(payload.mikush_share), 2)
+    if payload.tamir_share is not None:
+        t_share = round(float(payload.tamir_share), 2)
+        return t_share, round(total - t_share, 2)
+    if payload.mikush_share is not None:
+        m_share = round(float(payload.mikush_share), 2)
+        return round(total - m_share, 2), m_share
     t_share = round(total / 2.0, 2)
     return t_share, round(total - t_share, 2)
 
