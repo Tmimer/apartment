@@ -545,3 +545,11 @@ def test_settled_by_must_be_a_household_member_and_texts_fit_columns(api):
     assert api.post("/api/ledger/settle", json={"settled_by": "Mallory"}).status_code == 422
     assert _tx(api, description="x" * 256).status_code == 422
     assert api.post("/api/ledger/settle", json={"settled_by": "Mikush"}).status_code == 200
+
+
+# ---------- BUG-13: stored text must be escaped before it is put into the page ----------
+def test_recipe_units_and_category_headers_are_escaped():
+    html = open(os.path.join(ROOT_DIR, "templates", "hub.html"), encoding="utf-8").read()
+    assert "${i.amount || ''} ${i.unit || ''}" not in html
+    assert "${escapeHtml(i.amount || '')} ${escapeHtml(i.unit || '')}" in html
+    assert "${escapeHtml(aisleLabels[cat] || cat)}" in html

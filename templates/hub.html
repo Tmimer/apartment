@@ -4021,7 +4021,7 @@
             return;
           }
 
-          html += `<div class="grocery-category-header">${getCategoryIcon(cat)} ${aisleLabels[cat] || cat} (${grouped[cat].length})</div>`;
+          html += `<div class="grocery-category-header">${getCategoryIcon(cat)} ${escapeHtml(aisleLabels[cat] || cat)} (${grouped[cat].length})</div>`;
           grouped[cat].forEach(item => {
             const qtyStr = item.amount ? `${item.amount} ${item.unit || ''}`.trim() : (item.unit || '');
             const userPill = item.added_by === 'Mikush' ?
@@ -4681,7 +4681,7 @@
         ingList.innerHTML = meal.ingredients.map(i => `
           <div style="display:flex; justify-content:space-between; padding:6px 10px; background:rgba(30,41,59,0.5); border-radius:var(--radius-sm); font-size:0.84rem;">
             <span>${escapeHtml(i.ingredient_name)}</span>
-            <span style="color:var(--sky); font-family:var(--font-mono); font-weight:600;">${i.amount || ''} ${i.unit || ''}</span>
+            <span style="color:var(--sky); font-family:var(--font-mono); font-weight:600;">${escapeHtml(i.amount || '')} ${escapeHtml(i.unit || '')}</span>
           </div>
         `).join('');
       } else {
