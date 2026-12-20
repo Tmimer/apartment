@@ -2,6 +2,7 @@ import json
 import base64
 import threading
 import datetime
+import os
 from typing import Optional, List, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form
 from fastapi.responses import JSONResponse
@@ -146,6 +147,7 @@ def _normalize_member_name(raw) -> Optional[str]:
 
 
 DUPLICATE_COMMIT_WINDOW_SECONDS = 10 * 60
+DEFAULT_MAX_UPLOAD_MB = 15.0
 _RECEIPT_COMMIT_LOCK = threading.Lock()
 
 
@@ -188,10 +190,61 @@ def _find_recent_duplicate_scan(db: Session, merchant: str, paid_by: str, total_
     return None
 
 
+def _upload_limit_bytes() -> int:
+    raw = (os.getenv("MAX_UPLOAD_MB") or "").strip()
+    try:
+        mb = float(raw) if raw else DEFAULT_MAX_UPLOAD_MB
+    except ValueError:
+        mb = DEFAULT_MAX_UPLOAD_MB
+    return int(max(1.0, mb) * 1024 * 1024)
+
+
+def _too_large_error() -> HTTPException:
+    limit_mb = _upload_limit_bytes() // (1024 * 1024)
+    return HTTPException(
+        status_code=413,
+        detail=f"That file is too large (limit {limit_mb} MB). Retake the photo or record a shorter voice note.",
+    )
+
+
+def _reject_oversized_request(request: Request) -> None:
+    """Refuses bodies that cannot fit the upload limit (base64 adds ~33%) before reading them."""
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > _upload_limit_bytes() * 4 // 3 + 64 * 1024:
+        raise _too_large_error()
+
+
+async def _read_upload_capped(upload) -> bytes:
+    limit = _upload_limit_bytes()
+    data = await upload.read(limit + 1)
+    if len(data) > limit:
+        raise _too_large_error()
+    return data
+
+
 def _decode_base64_image(raw_b64: str) -> bytes:
     if "," in raw_b64 and raw_b64.startswith("data:"):
         raw_b64 = raw_b64.split(",", 1)[1]
-    return base64.b64decode(raw_b64)
+    try:
+        data = base64.b64decode(raw_b64)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="The uploaded file data was damaged in transit. Please try again.")
+    if len(data) > _upload_limit_bytes():
+        raise _too_large_error()
+    return data
+
+
+def _require_image_mime(mime_type: str) -> None:
+    # An empty/unknown type falls back to JPEG (the hub always re-encodes photos to JPEG);
+    # a known non-image type (PDF, text, audio, video) would only waste a paid AI call.
+    if mime_type and not mime_type.startswith("image/"):
+        raise HTTPException(
+            status_code=415,
+            detail=f"Unsupported file type '{mime_type}'. Please upload a photo of the receipt (JPG, PNG, HEIC or WebP).",
+        )
 
 
 # ===================== RECEIPT SCANNER ENDPOINTS =====================
@@ -218,9 +271,12 @@ async def parse_receipt_endpoint(
     receipt_type = None
     text_payload = receipt_text
 
+    _reject_oversized_request(request)
     if file is not None:
-        image_bytes = await file.read()
-        mime_type = normalize_media_mime(file.content_type, file.filename) or "image/jpeg"
+        image_bytes = await _read_upload_capped(file)
+        mime_type = normalize_media_mime(file.content_type, file.filename)
+        _require_image_mime(mime_type)
+        mime_type = mime_type or "image/jpeg"
     elif not receipt_text:
         req_ct = (request.headers.get("content-type") or "").lower()
         body = {}
@@ -233,7 +289,7 @@ async def parse_receipt_endpoint(
                     text_payload = str(form_data.get("receipt_text"))
                 uploaded = form_data.get("file") or form_data.get("image") or form_data.get("photo")
                 if uploaded is not None and hasattr(uploaded, "read"):
-                    image_bytes = await uploaded.read()
+                    image_bytes = await _read_upload_capped(uploaded)
                     mime_type = (
                         normalize_media_mime(
                             getattr(uploaded, "content_type", None),
@@ -244,12 +300,16 @@ async def parse_receipt_endpoint(
                 elif form_data.get("image_base64"):
                     image_bytes = _decode_base64_image(str(form_data.get("image_base64")))
                     mime_type = normalize_media_mime(str(form_data.get("mime_type") or "image/jpeg")) or "image/jpeg"
+            except HTTPException:
+                raise
             except Exception:
                 pass
         else:
             try:
                 body = await request.json()
             except Exception:
+                body = {}
+            if not isinstance(body, dict):
                 body = {}
             if body.get("paid_by") in ("Tamir", "Mikush"):
                 active_user = body["paid_by"]
@@ -307,6 +367,7 @@ async def parse_receipt_endpoint(
 
     if not image_bytes:
         raise HTTPException(status_code=400, detail="Please upload a receipt photo or paste receipt text.")
+    _require_image_mime(mime_type)
 
     try:
         # AI calls are blocking HTTP (up to ~80s across failover); keep the event loop free
@@ -636,8 +697,9 @@ async def execute_brain_dump(
     audio_mime_type: Optional[str] = None
     input_text = text
 
+    _reject_oversized_request(request)
     if file is not None:
-        raw_bytes = await file.read()
+        raw_bytes = await _read_upload_capped(file)
         clean_mime = normalize_media_mime(file.content_type, file.filename)
         if raw_bytes:
             if clean_mime.startswith("audio/"):
@@ -659,6 +721,8 @@ async def execute_brain_dump(
                 body = await request.json()
             except Exception:
                 body = {}
+        if not isinstance(body, dict):
+            body = {}
         input_text = body.get("text") or input_text
         if body.get("audio_base64"):
             audio_bytes = _decode_base64_image(body["audio_base64"])
@@ -670,6 +734,11 @@ async def execute_brain_dump(
                 audio_bytes = decoded
                 audio_mime_type = decoded_mime
             else:
+                if not decoded_mime.startswith("image/"):
+                    raise HTTPException(
+                        status_code=415,
+                        detail=f"Unsupported file type '{decoded_mime}'. Upload audio/* or image/*.",
+                    )
                 image_bytes = decoded
                 image_mime_type = decoded_mime
 

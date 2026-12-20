@@ -370,3 +370,89 @@ def test_local_brain_dump_parser_keeps_grocery_lines_as_items(text, item):
     out = parse_brain_dump_locally(text, "Tamir", [])
     assert out["expenses_to_log"] == []
     assert [i["name"].lower() for i in out["items_to_add"]] == [item.lower()]
+
+
+# ---------- BUG-10: upload size / type / base64 checks ----------
+@pytest.fixture()
+def ai_spy(monkeypatch):
+    import services.gemini_service as gemini_service
+    import routers.receipts as receipts_router
+
+    calls = []
+
+    def fake_generate(**kwargs):
+        calls.append(kwargs)
+        return ({"items": [], "merchant_name": "Shop"}, "gemini", "fake-model")
+
+    def fake_brain_dump(**kwargs):
+        calls.append(kwargs)
+        return {"items_to_add": [], "items_to_check_off": [], "expenses_to_log": [], "transcript": "x", "summary_message": "ok", "parser_mode": "gemini"}
+
+    monkeypatch.setattr(gemini_service, "generate_structured_multimodal", fake_generate)
+    monkeypatch.setattr(receipts_router, "parse_brain_dump_with_gemini", fake_brain_dump)
+    return calls
+
+
+def test_receipt_upload_over_limit_is_rejected_before_ai(api, ai_spy, monkeypatch):
+    monkeypatch.setenv("MAX_UPLOAD_MB", "1")
+    big = b"\xff\xd8\xff" + b"0" * (1024 * 1024 + 10)
+    r = api.post("/api/receipts/parse", files={"file": ("r.jpg", big, "image/jpeg")})
+    assert r.status_code == 413
+    assert "too large" in r.json()["detail"]
+    assert ai_spy == []
+
+
+def test_receipt_base64_over_limit_is_rejected(api, ai_spy, monkeypatch):
+    import base64
+
+    monkeypatch.setenv("MAX_UPLOAD_MB", "1")
+    payload = base64.b64encode(b"0" * (1024 * 1024 + 10)).decode()
+    r = api.post("/api/receipts/parse", json={"image_base64": payload})
+    assert r.status_code == 413
+    assert ai_spy == []
+
+
+@pytest.mark.parametrize("name,mime", [("notes.txt", "text/plain"), ("bill.pdf", "application/pdf"), ("clip.mp4", "video/mp4")])
+def test_receipt_non_image_upload_is_rejected_before_ai(api, ai_spy, name, mime):
+    r = api.post("/api/receipts/parse", files={"file": (name, b"not an image", mime)})
+    assert r.status_code == 415
+    assert ai_spy == []
+
+
+def test_receipt_image_upload_still_reaches_ai(api, ai_spy):
+    r = api.post("/api/receipts/parse", files={"file": ("receipt.jpg", b"\xff\xd8\xff fake", "image/jpeg")})
+    assert r.status_code == 200
+    assert ai_spy and ai_spy[0]["image_mime_type"] == "image/jpeg"
+
+
+def test_receipt_unknown_type_with_jpg_name_still_reaches_ai(api, ai_spy):
+    r = api.post("/api/receipts/parse", files={"file": ("IMG_1.jpg", b"\xff\xd8\xff", "application/octet-stream")})
+    assert r.status_code == 200 and len(ai_spy) == 1
+
+
+@pytest.mark.parametrize("endpoint,field", [("/api/receipts/parse", "image_base64"), ("/api/brain-dump", "image_base64"), ("/api/brain-dump", "audio_base64")])
+def test_broken_base64_returns_400_not_500(api, ai_spy, endpoint, field):
+    r = api.post(endpoint, json={field: "!!!not-base64***"})
+    assert r.status_code == 400
+    assert ai_spy == []
+
+
+@pytest.mark.parametrize("endpoint", ["/api/receipts/parse", "/api/brain-dump"])
+def test_json_body_that_is_not_an_object_returns_400(api, ai_spy, endpoint):
+    r = api.post(endpoint, json=["not", "an", "object"])
+    assert r.status_code == 400
+
+
+def test_brain_dump_pdf_base64_is_rejected(api, ai_spy):
+    import base64
+
+    r = api.post("/api/brain-dump", json={"image_base64": base64.b64encode(b"%PDF-1.4").decode(), "mime_type": "application/pdf"})
+    assert r.status_code == 415
+    assert ai_spy == []
+
+
+def test_brain_dump_audio_over_limit_is_rejected(api, ai_spy, monkeypatch):
+    monkeypatch.setenv("MAX_UPLOAD_MB", "1")
+    r = api.post("/api/brain-dump", files={"file": ("v.webm", b"0" * (1024 * 1024 + 10), "audio/webm")})
+    assert r.status_code == 413
+    assert ai_spy == []
