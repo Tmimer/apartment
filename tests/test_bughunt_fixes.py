@@ -239,3 +239,72 @@ def test_hub_guards_receipt_commit_and_expense_against_double_tap():
     html = open(os.path.join(ROOT_DIR, "templates", "hub.html"), encoding="utf-8").read()
     assert "if (!currentReceiptReview || isCommittingReceipt) return;" in html
     assert "if (isSubmittingLedgerExpense) return;" in html
+
+
+# ---------- BUG-07: malformed AI JSON must fail over instead of erroring ----------
+class _FakeGeminiResponse:
+    def __init__(self, text):
+        self.text = text
+        self.parsed = None
+
+
+def _fake_gemini_factory(replies, calls):
+    class _Models:
+        def generate_content(self, model, contents, config):
+            calls.append(model)
+            return _FakeGeminiResponse(replies[model])
+
+    class _Client:
+        models = _Models()
+
+    return lambda: _Client()
+
+
+def test_malformed_gemini_json_tries_gemini_fallback_model(monkeypatch):
+    import services.ai_provider as ap
+    from services.gemini_service import ParsedReceiptResponseSchema
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    ap.reset_provider_cooldowns()
+    calls = []
+    factory = _fake_gemini_factory(
+        {
+            "primary-model": "Sorry, the image is blurry {{ not json",
+            "fallback-model": json.dumps({"merchant_name": "Shop", "items": [{"raw_name": "חלב", "normalized_name": "milk", "net_price": 6.9}]}),
+        },
+        calls,
+    )
+    data, provider, model = ap.generate_structured_multimodal(
+        prompt="p",
+        response_schema=ParsedReceiptResponseSchema,
+        image_bytes=b"jpeg",
+        gemini_client_factory=factory,
+        gemini_models=["primary-model", "fallback-model"],
+    )
+    assert calls == ["primary-model", "fallback-model"]
+    assert (provider, model) == ("gemini", "fallback-model")
+    assert data["items"][0]["net_price"] == 6.9
+
+
+def test_malformed_json_from_every_gemini_model_fails_over_to_mistral(monkeypatch):
+    import services.ai_provider as ap
+    from services.gemini_service import ParsedReceiptResponseSchema
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    ap.reset_provider_cooldowns()
+    calls = []
+    factory = _fake_gemini_factory({"g1": "not json", "g2": "{\"items\": \"oops\"]"}, calls)
+    monkeypatch.setattr(
+        ap, "_call_openai_compat_json",
+        lambda provider, **kw: {"merchant_name": "Shop", "items": [], "receipt_type": "supermarket", "currency": "ILS", "printed_total": None, "receipt_date": None},
+    )
+    data, provider, _ = ap.generate_structured_multimodal(
+        prompt="p",
+        response_schema=ParsedReceiptResponseSchema,
+        image_bytes=b"jpeg",
+        gemini_client_factory=factory,
+        gemini_models=["g1", "g2"],
+    )
+    assert calls == ["g1", "g2"]
+    assert provider == "mistral"

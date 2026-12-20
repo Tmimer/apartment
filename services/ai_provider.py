@@ -260,6 +260,15 @@ def should_fallback_model(exc: Exception) -> bool:
     return isinstance(exc, (TimeoutError, ConnectionError, httpx.TimeoutException, httpx.TransportError))
 
 
+def _is_malformed_ai_output(exc: Exception) -> bool:
+    """True when the model answered but its output was not usable JSON for the schema.
+
+    Such a glitch is specific to one model's reply, so the next model in the chain deserves a try.
+    (pydantic's ValidationError and json.JSONDecodeError are both ValueError subclasses.)
+    """
+    return isinstance(exc, ValueError) and not isinstance(exc, AINoSpeechDetectedError)
+
+
 def get_ai_providers_status() -> dict:
     """Returns configured AI providers, capabilities, and cooldown status without leaking secrets."""
     order = get_provider_order()
@@ -672,7 +681,7 @@ def _call_gemini_models(
                 raise
             if _is_rate_limit_error(exc):
                 record_rate_limit(cooldown_key)
-            if has_more_gemini and should_fallback_model(exc):
+            if has_more_gemini and (should_fallback_model(exc) or _is_malformed_ai_output(exc)):
                 print(f"[!] Gemini '{model_name}' failed ({type(exc).__name__}); trying '{candidate_models[idx + 1]}'.")
                 continue
             if has_other_providers and should_fallback_model(exc):
