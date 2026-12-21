@@ -24,17 +24,19 @@ All fixes are on the `bughunt` branch, one commit per fix, each with regression 
 | BUG-12 | P2 | Money | CUSTOM shares not checked against the total; Infinity accepted; `settled_by` any text | Fixed `d9fc36e` |
 | BUG-13 | P2 | UI security | Stored XSS through a recipe ingredient unit | Fixed `d1dc6b1` |
 | BUG-14 | P2 | Voice | Browser-speech fallback always English; one rate limit made it stick until reload | Fixed `6fd0b45` |
+| BUG-15 | P2 | Money | Items without a split rule left out of receipt totals; a non-numeric AI amount crashed Brain Dump | Fixed `3672eae` |
+| BUG-16 | P1 | Money | Double-tap on a partial Settle Up recorded the payment twice | Fixed `cdec728` |
 | OPEN-01 | P1 | Security | Built-in default passcode and secret key if Render env vars are missing | Open, check Render |
-| OPEN-02 | P2 | Security | Session cookie never expires server-side, logout can't revoke it, not `Secure` | Open |
-| OPEN-03 | P2 | Security | `/health/audit-logs` is public | Open |
-| OPEN-04 | P2 | Receipts | Scanning the same receipt again later (not a double tap) is not detected | Open |
-| OPEN-05 | P2 | Ledger | Splitwise CSV import ignores the Currency column | Open |
-| OPEN-06 | P2 | DB | Postgres column lengths (unit 30, category 50) can overflow from AI text | Unverified |
+| OPEN-02 | P2 | Security | Session cookie can't be revoked server-side (`Secure` flag now fixed in `f205791`) | Partly fixed |
+| OPEN-03 | P2 | Security | `/health/audit-logs` is public | Open (decision below) |
+| OPEN-04 | P2 | Receipts | Scanning the same receipt again later (not a double tap) is not detected | Fixed as a warning, `2478fca` |
+| OPEN-05 | P2 | Ledger | Splitwise CSV import ignores the Currency column | Fixed `c058255` |
+| OPEN-06 | P2 | DB | Postgres column lengths (unit 30, category 50) can overflow from AI text | Fixed for AI text `3675c3a`; manual forms unverified |
 | OPEN-07 | P2 | Voice | Gemini acceptance of `audio/webm` / `audio/mp4` from phones | Unverified |
 | OPEN-08 | P2 | Tests | Playwright e2e tests skip: Chromium not installed locally | Open |
 | OPEN-09 | P2 | PWA | Service worker failed to register in the test browser pane | Unverified |
 
-Baseline before any change: 141 tests passed, 2 Playwright e2e tests skipped, pyflakes clean except unused imports, inline JS syntax OK. After the fixes: 203 passed, the same 2 skipped.
+Baseline before any change: 141 tests passed, 2 Playwright e2e tests skipped, pyflakes clean except unused imports, inline JS syntax OK. After the fixes: 263 passed, the same 2 skipped. New test files: `tests/test_bughunt_fixes.py` (regressions), `tests/test_money_logic.py` (split, balance and settle-up invariants, including a randomized history checked against an independent computation) and `tests/test_ai_failover_matrix.py` (every provider failure mode, with mocked HTTP). A sweep that sent empty, garbage and oversized bodies to every API route, with ids 1, 999999 and `abc`, found no HTTP 500s.
 
 ---
 
@@ -139,6 +141,16 @@ This parser runs when no AI key is set, or for typed text when every AI provider
 - **Repro:** the browser-speech fallback started in `en-US`, so Hebrew speech came out as English gibberish until the language chip was tapped. One `AI_RATE_LIMITED` reply switched the mic to browser speech until the page was reloaded.
 - **Fix:** the default follows the phone's language (Hebrew → `he-IL`); a saved choice still wins. After a rate limit, the mic uses browser speech only for the retry window the server suggests (30–300 s).
 
+### BUG-15 (P2): Receipt totals and Brain Dump amounts, hardened
+- **Where:** `services/gemini_service.py` `calculate_receipt_totals`; `routers/receipts.py` Brain Dump expense loop.
+- **Repro:** found by the new money tests. `/api/receipts/recalculate` with items that have no `split_rule` → total ₪0, because those items fell into none of the three buckets. A Brain Dump expense with `amount: "abc"` → HTTP 500.
+- **Fix:** a missing or unknown split rule now counts as 50/50; an unreadable or non-finite amount skips that one expense. The UI always sends split rules, so this only hardens the API.
+
+### BUG-16 (P1): Double-tap on a partial Settle Up recorded the payment twice
+- **Where:** `routers/ledger.py` `settle_up_ledger`; `templates/hub.html` `submitSettleUp`.
+- **Repro:** in the browser at phone size, Settle Up with a ₪10 partial amount, tap twice → two partial settlements, and the balance dropped by ₪20 (47.29 → 27.29).
+- **Fix:** settle-ups are serialized; an identical partial payment (same payer and amount) within 60 s returns `duplicate: true` instead of recording it again; the button ignores taps while a request is in flight. A failed expense delete now shows a message instead of doing nothing.
+
 ---
 
 ## Open (not fixed here)
@@ -146,20 +158,20 @@ This parser runs when no AI key is set, or for typed text when every AI provider
 ### OPEN-01 (P1): Built-in default passcode and secret key
 `security.py:10-11` falls back to the passcode printed in the README and to a hard-coded `SECRET_KEY` when the env vars are missing. The session cookie is `HMAC(SECRET_KEY, passcode)`, so with both defaults anyone could log in, or compute the cookie, from this public repo. I could not check the live service. **Action for Tmimer:** in Render → apartment-hub → Environment, make sure `APP_PASSCODE` (a long, non-default one) and `SECRET_KEY` (random, 32+ characters) are both set. Failing hard at startup when they are missing was left out, because it would take the live app down if one is missing today.
 
-### OPEN-02 (P2): The session cannot be revoked
-The cookie is the same deterministic token for everyone and every login. Logout only deletes it in that one browser; nothing expires it on the server, and it is set with `secure=False` (`routers/auth.py:89`). Changing `SECRET_KEY` or the passcode is the only way to log every device out. Suggestion: `secure=True` when not on localhost, plus a server-side token version.
+### OPEN-02 (P2): The session cannot be revoked (partly fixed)
+Fixed: the cookie is now `Secure` whenever the request came over HTTPS (`f205791`), and still works on http://localhost. Still open: the cookie is the same deterministic token for everyone and every login. Logout only deletes it in that one browser; nothing expires it on the server. Changing `SECRET_KEY` or the passcode is the only way to log every device out. Suggestion: a server-side token version.
 
 ### OPEN-03 (P2): `/health/audit-logs` is public
 `plants_app.py:122` / `routers/health.py:137`. It shows only plant watering-log ids and timestamps (low sensitivity) and runs a query without login. Left alone in case an uptime script uses it.
 
-### OPEN-04 (P2): Scanning the same receipt again later is not detected
-BUG-05 stops double taps and retries within 10 minutes. Scanning the same paper receipt again the next day creates a second entry. A fix would need an image or receipt fingerprint column (a schema change), so it's left for a decision.
+### OPEN-04 (P2): Re-scanning the same receipt later (fixed as a warning, `2478fca`)
+BUG-05 already stops double taps and retries within 10 minutes. For a re-scan days later, the receipt review now shows "This looks like a receipt already added on DD/MM/YYYY…" when an earlier committed receipt within 60 days has the same total and the same priced lines. It is a warning, not a block, so a genuine repeat purchase can still be committed. No schema change was needed.
 
-### OPEN-05 (P2): Splitwise import ignores the Currency column
-`routers/ledger.py:655` area. Non-ILS rows are imported as shekels.
+### OPEN-05 (P2): Splitwise import currency (fixed, `c058255`)
+Rows whose Currency is not ILS/NIS are now skipped, and listed by name in the import message so they can be added by hand in shekels. Before, a USD row was imported as the same number of shekels.
 
-### OPEN-06 (P2, unverified): Postgres string lengths
-AI-provided `unit` (30 characters) and expense `category` (50) are stored without truncation in the Brain Dump and receipt paths (`models/groceries.py:26`, `models/ledger.py:62`). SQLite doesn't enforce lengths, so this couldn't be reproduced locally. On Postgres an unusually long AI value would fail the whole Brain Dump with a 500.
+### OPEN-06 (P2): Postgres string lengths (fixed for AI text, `3675c3a`)
+AI-provided names, units, categories, descriptions and merchant names are now clipped to their column sizes in the Brain Dump, receipt commit and purchase-history paths. Still unverified: manual forms in other tabs (plants, meals, dates) don't limit text length, so typing more than 255 characters there might give a 500 on Postgres instead of a clear error. SQLite doesn't enforce lengths, so this couldn't be reproduced locally.
 
 ### OPEN-07 (P2, unverified): Phone audio formats with Gemini
 Android Chrome records `audio/webm` (Opus) and iOS records `audio/mp4`. I'm not sure Gemini accepts WebM audio: its documented audio list may not include it. The app falls back to Groq Whisper, which accepts both, but only if `GROQ_API_KEY` is set. **Action:** record one voice Brain Dump on each phone and check the banner says it was transcribed.
@@ -178,6 +190,11 @@ No API keys, tokens or database passwords were found anywhere in the git history
 - OPEN-01 (default passcode / secret): did not make the app refuse to start without them, because that could take the live site down if one is missing on Render today. Left as a check for Tmimer.
 - BUG-05: an identical receipt commit within 10 minutes counts as a duplicate; after that it counts as a new receipt (see OPEN-04).
 - BUG-10: the default upload limit is 15 MB (`MAX_UPLOAD_MB`), about 10× the size of the hub's re-encoded receipt photos.
+- OPEN-03: left `/health/audit-logs` public. It exposes only plant watering-log ids and times, and an uptime script may rely on it.
+- OPEN-04: a re-scanned receipt gets a warning, not a block, so real repeat purchases still work.
+- OPEN-05: non-shekel Splitwise rows are skipped and named, not converted, because the app has no exchange rates.
+- BUG-16: an identical partial payment within 60 seconds counts as a double tap.
+- Phone UX check at 375×812: no page-level horizontal overflow on any tab; every text field is at least 16px (no iOS zoom on focus); the balance refreshes right after a receipt commit. Left as is: the viewport disables pinch-zoom (`user-scalable=no`), which is a deliberate app-like design choice but makes small text harder to read; a few buttons are 24–29px tall.
 
 ## For Tmimer at 10:00
 1. **Merge `bughunt` into `main`?** This deploys to Render. Read this report first, or open a PR to review the diff.
