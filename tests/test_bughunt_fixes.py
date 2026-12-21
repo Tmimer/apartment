@@ -797,3 +797,19 @@ def test_api_error_message_helper_reads_string_and_validation_details():
     ]
     assert "new Error(data.detail ||" not in html
     assert 'throw new Error("Failed to save plant")' not in html
+
+
+# ---------- BUG-20: absurd integers overflowed the database column with HTTP 500 ----------
+@pytest.mark.parametrize("field,value", [("release_year", 10**20), ("release_year", 2**40), ("runtime_min", -5)])
+def test_movie_numbers_out_of_range_are_rejected(api, field, value):
+    r = api.post("/dates/api/movies", json={"title": "Movie", field: value})
+    assert r.status_code == 422
+
+
+def test_movie_with_normal_numbers_is_accepted(api):
+    r = api.post("/dates/api/movies", json={"title": "Movie", "release_year": 2024, "runtime_min": 118})
+    assert r.status_code == 200
+
+
+def test_meal_prep_time_out_of_range_is_rejected(api):
+    assert api.post("/meals/api/meals", json={"title": "Soup", "prep_time_min": 10**12}).status_code == 422

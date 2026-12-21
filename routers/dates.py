@@ -244,8 +244,8 @@ class MovieCreatePayload(BaseModel):
     title: str = Field(..., min_length=1)
     genre: str = "Comedy / Rom-Com"
     platform: Optional[str] = None
-    release_year: Optional[int] = None
-    runtime_min: Optional[int] = None
+    release_year: Optional[int] = Field(None, ge=1870, le=2200)  # Postgres INTEGER overflowed on absurd values
+    runtime_min: Optional[int] = Field(None, ge=0, le=2000)
     status: str = "watchlist"
     notes: Optional[str] = None
 
@@ -254,8 +254,8 @@ class MovieUpdatePayload(BaseModel):
     title: Optional[str] = None
     genre: Optional[str] = None
     platform: Optional[str] = None
-    release_year: Optional[int] = None
-    runtime_min: Optional[int] = None
+    release_year: Optional[int] = Field(None, ge=1870, le=2200)  # Postgres INTEGER overflowed on absurd values
+    runtime_min: Optional[int] = Field(None, ge=0, le=2000)
     status: Optional[str] = None
     notes: Optional[str] = None
 

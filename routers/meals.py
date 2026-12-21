@@ -33,7 +33,7 @@ class IngredientPayload(BaseModel):
 class MealCreatePayload(BaseModel):
     title: str = Field(..., min_length=1)
     notes: Optional[str] = None
-    prep_time_min: Optional[int] = None
+    prep_time_min: Optional[int] = Field(None, ge=0, le=10000)
     created_by: Optional[str] = None
     ingredients: List[IngredientPayload] = []
 
