@@ -2,6 +2,7 @@ import json
 import base64
 import threading
 import datetime
+import math
 import os
 from typing import Optional, List, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form
@@ -962,8 +963,11 @@ async def execute_brain_dump(
 
     # 3. Execute expenses_to_log
     for exp in intents.get("expenses_to_log", []):
-        amt = float(exp.get("amount") or 0.0)
-        if amt <= 0:
+        try:
+            amt = float(exp.get("amount") or 0.0)
+        except (TypeError, ValueError):
+            continue  # an unreadable amount is skipped instead of failing the whole Brain Dump
+        if not math.isfinite(amt) or amt <= 0:
             continue
         payer = _normalize_member_name(exp.get("paid_by")) or active_user
         split_rule = exp.get("split_rule") if exp.get("split_rule") in ("SHARED_50_50", "MIKUSH_100", "TAMIR_100") else "SHARED_50_50"

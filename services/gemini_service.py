@@ -728,6 +728,11 @@ def process_and_enrich_receipt_items(
 
 def calculate_receipt_totals(items: List[dict], paid_by: str = "Tamir") -> dict:
     """Computes exact asymmetric split shares across SHARED_50_50, MIKUSH_100, and TAMIR_100."""
+    # An item with a missing/unknown split_rule is shared 50/50 rather than silently left out of the total
+    items = [
+        i if i.get("split_rule") in ("SHARED_50_50", "MIKUSH_100", "TAMIR_100") else {**i, "split_rule": "SHARED_50_50"}
+        for i in items
+    ]
     shared_total = round(sum(float(i.get("net_price") or 0.0) for i in items if i.get("split_rule") == "SHARED_50_50"), 2)
     mikush_only = round(sum(float(i.get("net_price") or 0.0) for i in items if i.get("split_rule") == "MIKUSH_100"), 2)
     tamir_only = round(sum(float(i.get("net_price") or 0.0) for i in items if i.get("split_rule") == "TAMIR_100"), 2)
