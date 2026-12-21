@@ -186,6 +186,9 @@
     <img src="/icon-192.png" alt="Apartment Hub Logo" width="56" height="56" style="border-radius:14px; margin-bottom:12px; box-shadow:0 6px 18px rgba(0,0,0,0.35); display:inline-block; object-fit:cover;" onerror="this.onerror=null; this.src='/icon.svg';">
     <h1 class="title">Apartment Hub</h1>
     <p class="subtitle">Shared home for Tamir &amp; Mikush</p>
+    <div id="info-banner" style="display:none; width:100%; margin-bottom:14px; padding:10px 12px; border-radius:12px; background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.3); color:#bae6fd; font-size:0.82rem; line-height:1.4;">
+      All devices were signed out. Enter the passcode to unlock this device again.
+    </div>
 
     <div class="profile-section">
       <div class="profile-label">Select Your Profile</div>
@@ -232,6 +235,10 @@
 
     // Initialize switcher state
     selectUser(activeProfile);
+    if (new URLSearchParams(window.location.search).get('logged_out') === 'all') {
+      const banner = document.getElementById('info-banner');
+      if (banner) banner.style.display = 'block';
+    }
 
     // Only follow same-origin paths after login: blocks "javascript:" URLs and off-site redirects
     // such as "https://evil.example" or "//evil.example" smuggled in through ?next=.

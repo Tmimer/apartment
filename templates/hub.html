@@ -2271,10 +2271,13 @@
         <!-- Rendered by JS -->
       </div>
 
-      <!-- Subtle Secondary Logout at Bottom of Tasks Tab -->
-      <div style="text-align:center; margin:32px auto 16px auto;">
-        <button class="btn-subtle-logout" onclick="confirmLogout()" style="background:transparent; border:1px solid var(--card-border); color:var(--text-muted); font-size:0.78rem; padding:8px 18px; border-radius:var(--radius-full); cursor:pointer; opacity:0.75; transition:all 0.2s ease;">
-          🔒 Log Out of Apartment Hub
+      <!-- Subtle Secondary Logout Controls at Bottom of Tasks Tab -->
+      <div style="display:flex; flex-wrap:wrap; justify-content:center; gap:10px; margin:32px auto 16px auto;">
+        <button class="btn-subtle-logout" id="btn-logout-this-device" onclick="confirmLogout()" style="background:transparent; border:1px solid var(--card-border); color:var(--text-muted); font-size:0.78rem; padding:10px 18px; min-height:42px; border-radius:var(--radius-full); cursor:pointer; opacity:0.85; transition:all 0.2s ease;">
+          🔒 Log Out This Device
+        </button>
+        <button class="btn-subtle-logout" id="btn-logout-all-devices" onclick="handleLogoutAllDevices()" style="background:transparent; border:1px solid rgba(244,63,94,0.38); color:#fda4af; font-size:0.78rem; padding:10px 18px; min-height:42px; border-radius:var(--radius-full); cursor:pointer; opacity:0.9; transition:all 0.2s ease;">
+          🚪 Log Out All Devices
         </button>
       </div>
 
@@ -2709,6 +2712,7 @@
         <div id="notify-inline-feedback" style="display:none; margin-bottom:12px;"></div>
         <div style="font-size:0.8rem; color:var(--text-muted); line-height:1.55; display:flex; flex-direction:column; gap:8px;">
           <div><strong>📱 How it works:</strong> You will receive push alerts on your phone whenever any plant is due or overdue.</div>
+          <div><strong>🌙 Quiet hours:</strong> Automatic reminders pause overnight (22:00–08:00 Israel time) and resume in the morning.</div>
           <div><strong>🍎 iPhone (iOS 16.4+):</strong> Add to Home Screen first, then enable notifications.</div>
           <div><strong>🤖 Android (Firefox &amp; Chrome):</strong> Works in both browser and Home Screen app.</div>
         </div>
@@ -3012,6 +3016,41 @@
       <div class="modal-footer">
         <button class="btn-secondary" onclick="closeModal('meal-to-cart-modal')">Cancel</button>
         <button class="btn-primary" onclick="submitMealToCart()">🛒 Push Missing to Cart</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── EXPORT WEEK TO GROCERIES MODAL ── -->
+  <div class="modal-overlay" id="export-week-modal">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div class="modal-title">🛒 Export Week to Grocery List</div>
+        <button class="btn-close-modal" onclick="closeModal('export-week-modal')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:0.8rem; color:var(--text-muted); margin-bottom:12px;">
+          Choose how matching ingredients already on your grocery list should be updated:
+        </p>
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <label style="display:flex; align-items:flex-start; gap:10px; padding:12px; border:1px solid var(--card-border); border-radius:var(--radius-md); cursor:pointer; background:rgba(255,255,255,0.03);">
+            <input type="radio" name="export-week-mode" value="add" checked style="margin-top:3px; width:18px; height:18px; flex-shrink:0;">
+            <span>
+              <strong style="display:block; font-size:0.88rem; color:var(--text-main);">Add / Merge with current list</strong>
+              <span style="display:block; font-size:0.76rem; color:var(--text-muted); margin-top:2px;">Adds this week's planned amounts onto existing items (e.g. Onion 2 + 1 = 3).</span>
+            </span>
+          </label>
+          <label style="display:flex; align-items:flex-start; gap:10px; padding:12px; border:1px solid var(--card-border); border-radius:var(--radius-md); cursor:pointer; background:rgba(255,255,255,0.03);">
+            <input type="radio" name="export-week-mode" value="replace" style="margin-top:3px; width:18px; height:18px; flex-shrink:0;">
+            <span>
+              <strong style="display:block; font-size:0.88rem; color:var(--text-main);">Replace planned amounts</strong>
+              <span style="display:block; font-size:0.76rem; color:var(--text-muted); margin-top:2px;">Sets matching items to this week's exact totals — ideal when re-exporting after changing the plan. Other list items stay untouched.</span>
+            </span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-secondary" onclick="closeModal('export-week-modal')">Cancel</button>
+        <button class="btn-primary" id="btn-confirm-export-week" onclick="submitExportWeekToGroceries()">🛒 Export to List</button>
       </div>
     </div>
   </div>
@@ -3732,13 +3771,36 @@
       };
     }
 
-    async function handleLogout() {
-      if (!confirm("Lock apartment and log out?")) return;
+    async function handleLogout(skipConfirm = false) {
+      if (!skipConfirm && !confirm("Lock apartment and log out on this device?")) return;
       try {
         await fetch('/api/auth/logout', { method: 'POST' });
         window.location.href = '/login';
       } catch (err) {
         window.location.href = '/login';
+      }
+    }
+
+    async function handleLogoutAllDevices() {
+      if (!confirm("Log out ALL phones and browsers right now?\n\nEvery device will need the apartment passcode to sign back in.")) {
+        return;
+      }
+      const btn = document.getElementById('btn-logout-all-devices');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/auth/logout-all', {
+          method: 'POST',
+          headers: getAuthHeaders()
+        });
+        if (!res.ok && res.status !== 401) {
+          let data = {};
+          try { data = await res.json(); } catch (_) {}
+          throw new Error(apiErrorMessage(data, 'Could not log out all devices.'));
+        }
+        window.location.href = '/login?logged_out=all';
+      } catch (err) {
+        alert(err.message);
+        if (btn) btn.disabled = false;
       }
     }
 
@@ -3865,6 +3927,10 @@
         }
         const url = `/groceries/api/sync?since=${encodeURIComponent(lastGroceryUpdate)}&count=${(groceryItems || []).length}`;
         const res = await fetch(url, { headers: getAuthHeaders() });
+        if (res.status === 401) {
+          window.location.href = '/login';
+          return;
+        }
         if (!res.ok) return;
         const data = await res.json();
         if (data.changed && data.items) {
@@ -3899,6 +3965,10 @@
       // 2. Fetch fresh items and staples from backend
       try {
         const res = await fetch('/groceries/api/items', { headers: getAuthHeaders() });
+        if (res.status === 401) {
+          window.location.href = '/login';
+          return;
+        }
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         
@@ -4833,21 +4903,35 @@
     }
 
     // ONE-TAP GROCERY EXPORT WITH INGREDIENT AGGREGATION
-    async function exportWeekToGroceries() {
-      if (!confirm("Add all scheduled dinner ingredients to your Grocery List?\n\n(Matches like 'Onion 2 pcs + Onion 1 pcs = Onion 3 pcs' will be automatically aggregated)")) {
-        return;
-      }
+    let isExportingWeekToGroceries = false;
 
+    function exportWeekToGroceries() {
+      const addRadio = document.querySelector('input[name="export-week-mode"][value="add"]');
+      if (addRadio) addRadio.checked = true;
+      openModal('export-week-modal');
+    }
+
+    async function submitExportWeekToGroceries() {
+      if (isExportingWeekToGroceries) return;
+      const selected = document.querySelector('input[name="export-week-mode"]:checked');
+      const mode = selected ? selected.value : 'add';
+      const btn = document.getElementById('btn-confirm-export-week');
+
+      isExportingWeekToGroceries = true;
+      if (btn) btn.disabled = true;
       try {
         const res = await fetch('/meals/api/export-to-groceries', {
           method: 'POST',
-          headers: getAuthHeaders()
+          headers: getAuthHeaders(),
+          body: JSON.stringify({ mode })
         });
 
         const data = await res.json();
         if (!res.ok) throw new Error(apiErrorMessage(data, "Export failed"));
 
-        showToast(`🎉 Exported ${data.exported_count} ingredients to Grocery list!`, () => {
+        closeModal('export-week-modal');
+        const label = mode === 'replace' ? 'updated (replaced planned amounts)' : 'exported';
+        showToast(`🎉 ${data.exported_count} ingredients ${label} in Grocery list!`, () => {
           switchTab('groceries');
         });
 
@@ -4855,6 +4939,9 @@
         loadGroceries();
       } catch (err) {
         alert("Export notice: " + err.message);
+      } finally {
+        isExportingWeekToGroceries = false;
+        if (btn) btn.disabled = false;
       }
     }
 
@@ -6111,7 +6198,7 @@
 
     function confirmLogout() {
       if (confirm("Are you sure you want to log out of Apartment Hub on this device?")) {
-        handleLogout();
+        handleLogout(true);
       }
     }
 

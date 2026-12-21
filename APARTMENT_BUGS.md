@@ -33,16 +33,16 @@ All fixes are on the `bughunt` branch, one commit per fix, each with regression 
 | BUG-21 | P2 | API | Absurd integers (movie year 10^20, prep time) caused 500 instead of 422 | Fixed `ecb42d7` |
 | BUG-22 | P1 | Groceries | Receipts / Brain Dump crossed the wrong items off the list (sesame → garlic, steak → tea) | Fixed `2cfc150`, `f3803a1` |
 | OPEN-01 | P1 | Security | Built-in default passcode and secret key if Render env vars are missing | Open, check Render |
-| OPEN-02 | P2 | Security | Session cookie can't be revoked server-side (`Secure` flag now fixed in `f205791`) | Partly fixed |
+| OPEN-02 | P2 | Security | Session cookie can't be revoked server-side | Fixed (DB `auth_session_version` + `POST /api/auth/logout-all` + `Secure` flag) |
 | OPEN-03 | P2 | Security | `/health/audit-logs` is public | Open (decision below) |
 | OPEN-04 | P2 | Receipts | Scanning the same receipt again later (not a double tap) is not detected | Fixed as a warning, `2478fca` |
 | OPEN-05 | P2 | Ledger | Splitwise CSV import ignores the Currency column | Fixed `c058255` |
 | OPEN-06 | P2 | DB | Postgres column lengths (unit 30, category 50) can overflow from AI or typed text | Fixed `3675c3a`, `4e12c1e` (all models) |
 | OPEN-07 | P2 | Voice | Gemini acceptance of `audio/webm` / `audio/mp4` from phones | Unverified |
-| OPEN-08 | P2 | Tests | Playwright e2e tests skip: Chromium not installed locally | Open |
+| OPEN-08 | P2 | Tests | Playwright e2e tests skip: Chromium not installed locally | Fixed (Chromium installed + subprocess env hardened; both viewports pass) |
 | OPEN-09 | P2 | PWA | Service worker failed to register in the test browser pane | Unverified |
-| OPEN-10 | P2 | Meals | Exporting the week to groceries twice adds the amounts again | Open (design choice) |
-| OPEN-11 | P2 | Plants | Watering reminders can arrive in the middle of the night | Open (suggestion) |
+| OPEN-10 | P2 | Meals | Exporting the week to groceries twice adds the amounts again | Fixed (optional `mode: "replace"` modal + API parameter; `"add"` remains default) |
+| OPEN-11 | P2 | Plants | Watering reminders can arrive in the middle of the night | Fixed (quiet hours 22:00–08:00 `Asia/Jerusalem`, configurable via env vars) |
 
 Baseline before any change: 141 tests passed, 2 Playwright e2e tests skipped, pyflakes clean except unused imports, inline JS syntax OK. After the fixes: 293 passed, the same 2 skipped. New test files: `tests/test_bughunt_fixes.py` (regressions), `tests/test_money_logic.py` (split, balance and settle-up invariants, including a randomized history checked against an independent computation) and `tests/test_ai_failover_matrix.py` (every provider failure mode, with mocked HTTP). A sweep that sent empty, garbage and oversized bodies to every API route, with ids 1, 999999 and `abc`, found no HTTP 500s.
 

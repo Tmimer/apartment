@@ -48,6 +48,11 @@ def live_hub_server():
     env["PORT"] = str(port)
     env["DATABASE_URL"] = f"sqlite:///{db_path}"
     env["GEMINI_API_KEY"] = ""
+    env["MISTRAL_API_KEY"] = ""
+    env["GROQ_API_KEY"] = ""
+    env["OPENROUTER_API_KEY"] = ""
+    env["APP_PASSCODE"] = "apartment123"
+    env["SECRET_KEY"] = "apartment-hub-secret-salt-2026"
     env["PYTHONUTF8"] = "1"
 
     log_file = open(log_path, "w", encoding="utf-8")

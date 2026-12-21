@@ -1,6 +1,7 @@
 import os
 import json
 import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -433,13 +434,101 @@ def send_push_notification(sub: PushSubscription, title: str, body: str, url: st
         return False
 
 
-def check_and_notify_due_plants(db: Session) -> dict:
+DEFAULT_REMINDER_TIMEZONE = "Asia/Jerusalem"
+DEFAULT_QUIET_START_MIN = 22 * 60  # 22:00
+DEFAULT_QUIET_END_MIN = 8 * 60     # 08:00
+
+
+def _resolve_reminder_timezone() -> tuple[datetime.tzinfo, str]:
+    tz_name = (os.getenv("REMINDER_TIMEZONE") or DEFAULT_REMINDER_TIMEZONE).strip() or DEFAULT_REMINDER_TIMEZONE
+    try:
+        return ZoneInfo(tz_name), tz_name
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        print(f"[!] Unknown reminder timezone '{tz_name}', falling back to {DEFAULT_REMINDER_TIMEZONE}")
+        try:
+            return ZoneInfo(DEFAULT_REMINDER_TIMEZONE), DEFAULT_REMINDER_TIMEZONE
+        except (ZoneInfoNotFoundError, KeyError, ValueError):
+            # Last-resort fixed UTC+2 fallback if system tzdata is completely unavailable
+            return datetime.timezone(datetime.timedelta(hours=2)), "UTC+02:00"
+
+
+def _parse_hhmm(raw: Optional[str], default_minutes: int) -> Optional[int]:
+    """Parses 'HH:MM' or bare hour 'HH' into minutes since midnight. Returns None when explicitly disabled."""
+    if raw is None:
+        return default_minutes
+    s = raw.strip().lower()
+    if s in ("", "off", "none", "false", "disabled"):
+        return None
+    if ":" in s:
+        parts = s.split(":", 1)
+        try:
+            h = int(parts[0])
+            m = int(parts[1])
+            if 0 <= h <= 23 and 0 <= m <= 59:
+                return h * 60 + m
+        except ValueError:
+            pass
+        return default_minutes
+    try:
+        h = int(s)
+        if 0 <= h <= 23:
+            return h * 60
+    except ValueError:
+        pass
+    return default_minutes
+
+
+def _format_hhmm(minutes: int) -> str:
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def get_quiet_hours_config() -> dict:
+    """Returns effective reminder quiet-hours settings read from environment variables."""
+    tz, tz_name = _resolve_reminder_timezone()
+    start_min = _parse_hhmm(os.getenv("REMINDER_QUIET_START"), DEFAULT_QUIET_START_MIN)
+    end_min = _parse_hhmm(os.getenv("REMINDER_QUIET_END"), DEFAULT_QUIET_END_MIN)
+    enabled = start_min is not None and end_min is not None and start_min != end_min
+    return {
+        "enabled": enabled,
+        "timezone": tz_name,
+        "tzinfo": tz,
+        "start_min": start_min,
+        "end_min": end_min,
+        "start": _format_hhmm(start_min) if start_min is not None else None,
+        "end": _format_hhmm(end_min) if end_min is not None else None,
+    }
+
+
+def is_quiet_hours(now: Optional[datetime.datetime] = None) -> bool:
+    """True when `now` (naive UTC or tz-aware) falls inside the configured local quiet-hours window."""
+    cfg = get_quiet_hours_config()
+    if not cfg["enabled"]:
+        return False
+    utc_dt = normalize_utc(now) or utc_now()
+    local_dt = utc_dt.replace(tzinfo=datetime.timezone.utc).astimezone(cfg["tzinfo"])
+    cur_min = local_dt.hour * 60 + local_dt.minute
+    start_min = cfg["start_min"]
+    end_min = cfg["end_min"]
+    if start_min > end_min:
+        # Overnight window (e.g., 22:00 -> 08:00): [start, 24:00) U [00:00, end)
+        return cur_min >= start_min or cur_min < end_min
+    return start_min <= cur_min < end_min
+
+
+def check_and_notify_due_plants(
+    db: Session,
+    now: Optional[datetime.datetime] = None,
+    respect_quiet_hours: bool = True,
+) -> dict:
     """Checks for plants due/overdue for watering and alerts registered devices."""
+    now = normalize_utc(now) or utc_now()
+    if respect_quiet_hours and is_quiet_hours(now):
+        return {"status": "quiet_hours", "due_count": 0, "sent": 0}
+
     subs = db.query(PushSubscription).all()
     if not subs:
         return {"status": "no_subscribers", "due_count": 0, "sent": 0}
 
-    now = utc_now()
     plants = db.query(Plant).all()
     due_plants = []
 
@@ -474,11 +563,12 @@ def check_and_notify_due_plants(db: Session) -> dict:
         if send_push_notification(sub, title=title, body=body, url="/plants", db=db):
             sent_count += 1
 
-    for p, _ in due_plants:
-        p.last_notified_at = now
-    db.commit()
+    if sent_count > 0:
+        for p, _ in due_plants:
+            p.last_notified_at = now
+        db.commit()
 
-    return {"status": "sent", "due_count": len(due_plants), "sent": sent_count}
+    return {"status": "sent" if sent_count > 0 else "delivery_failed", "due_count": len(due_plants), "sent": sent_count}
 
 
 # ===================== PYDANTIC SCHEMAS =====================
@@ -912,9 +1002,17 @@ def test_notification(db: Session = Depends(get_db)):
 
 @plants_router.get("/api/notifications/status")
 def notification_status(db: Session = Depends(get_db)):
-    """Returns subscription count and notification readiness."""
+    """Returns subscription count, notification readiness, and quiet-hours schedule."""
     count = db.query(PushSubscription).count()
+    qh = get_quiet_hours_config()
     return {
         "active_devices": count,
-        "enabled": count > 0
+        "enabled": count > 0,
+        "quiet_hours": {
+            "enabled": qh["enabled"],
+            "start": qh["start"],
+            "end": qh["end"],
+            "timezone": qh["timezone"],
+            "active_now": is_quiet_hours(),
+        },
     }

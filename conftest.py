@@ -15,3 +15,7 @@ os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(_TEST_DB_DIR, "pytest_d
 # Never let a test reach a real (paid) AI provider with keys from .env; tests mock providers explicitly.
 for _key in ("GEMINI_API_KEY", "MISTRAL_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY"):
     os.environ[_key] = ""
+
+# Pin deterministic test auth secrets so a real APP_PASSCODE/SECRET_KEY in .env never breaks local tests.
+os.environ.setdefault("APP_PASSCODE", "apartment123")
+os.environ.setdefault("SECRET_KEY", "apartment-hub-secret-salt-2026")

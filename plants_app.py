@@ -36,12 +36,18 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 def background_notification_worker():
     """Background daemon thread checking for due plants every 30 minutes."""
     while True:
+        db = None
         try:
             db = SessionLocal()
             check_and_notify_due_plants(db)
-            db.close()
         except Exception as e:
             print(f"[!] Notification worker background exception ({type(e).__name__}): {sanitize_db_error(e)}")
+        finally:
+            if db is not None:
+                try:
+                    db.close()
+                except Exception:
+                    pass
         time.sleep(1800)
 
 
@@ -148,6 +154,8 @@ async def auth_middleware(request: Request, call_next):
 
     # Check authentication cookie
     authed = is_authenticated(request)
+    if authed:
+        request.state.authenticated = True
 
     if not authed:
         # If API request, return 401 Unauthorized

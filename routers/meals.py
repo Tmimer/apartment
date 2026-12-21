@@ -1,7 +1,7 @@
 import os
 import datetime
-from typing import Optional, List, Dict
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from typing import Optional, List, Dict, Literal
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import func
@@ -54,6 +54,10 @@ class MealPushToCartPayload(BaseModel):
     ingredient_ids: Optional[List[int]] = None
     excluded_ingredient_ids: Optional[List[int]] = None
     multiplier: float = Field(1.0, gt=0, le=10)
+
+
+class ExportWeekToGroceriesPayload(BaseModel):
+    mode: Literal["add", "replace"] = "add"
 
 
 # ===================== STARTER RECIPES SEEDER =====================
@@ -333,15 +337,20 @@ def clear_day_meal(day_of_week: str, db: Session = Depends(get_db)):
 
 # ===================== ONE-TAP GROCERY EXPORT WITH INGREDIENT AGGREGATION =====================
 @meals_router.post("/api/export-to-groceries", dependencies=[Depends(require_auth_api)])
-def export_week_ingredients_to_groceries(request: Request, db: Session = Depends(get_db)):
+def export_week_ingredients_to_groceries(
+    request: Request,
+    payload: Optional[ExportWeekToGroceriesPayload] = Body(default=None),
+    mode: Optional[Literal["add", "replace"]] = Query(default=None),
+    db: Session = Depends(get_db),
+):
     """Aggregates all ingredients from the week's meal plan and exports them to Groceries.
-    
-    Rules:
-    - Normalizes ingredient_name (lowercase, trimmed)
-    - Sums amounts where unit matches (e.g., onion 2 pcs + onion 1 pcs = onion 3 pcs)
-    - If units differ (e.g. g vs pcs), keeps both quantities visible without overwriting
-    - Merges with existing unchecked grocery items
+
+    Modes:
+    - 'add' (default): sums planned amounts onto matching unchecked grocery items
+    - 'replace': sets matching unchecked grocery items to the week's exact planned totals
+      (leaves unrelated list items and different-unit items untouched)
     """
+    export_mode: Literal["add", "replace"] = payload.mode if payload is not None else (mode or "add")
     active_user = get_active_profile(request)
     now = utc_now()
 
@@ -433,9 +442,11 @@ def export_week_ingredients_to_groceries(request: Request, db: Session = Depends
                 break
 
         if matched:
-            # Merge quantity
             if item_data["amount"] is not None:
-                matched.amount = round((matched.amount or 0.0) + item_data["amount"], 2)
+                if export_mode == "replace":
+                    matched.amount = round(item_data["amount"], 2)
+                else:
+                    matched.amount = round((matched.amount or 0.0) + item_data["amount"], 2)
             matched.updated_at = now
             matched.added_by = active_user
             updated_count += 1
@@ -458,9 +469,11 @@ def export_week_ingredients_to_groceries(request: Request, db: Session = Depends
 
     db.commit()
 
+    verb = "replaced" if export_mode == "replace" else "merged"
     return {
         "status": "ok",
-        "message": f"Exported {len(aggregated)} ingredient(s) to Grocery List! ({added_count} new, {updated_count} merged)",
+        "mode": export_mode,
+        "message": f"Exported {len(aggregated)} ingredient(s) to Grocery List! ({added_count} new, {updated_count} {verb})",
         "exported_count": len(aggregated),
         "new_items_count": added_count,
         "updated_items_count": updated_count,

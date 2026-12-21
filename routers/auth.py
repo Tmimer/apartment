@@ -3,12 +3,16 @@ import threading
 import time
 from collections import deque
 from typing import Deque, Dict
-from fastapi import APIRouter, Request, Response, Form, HTTPException, status
+from fastapi import APIRouter, Depends, Request, Response, Form, HTTPException, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
+from database import get_db
 from security import (
     verify_passcode,
     get_expected_token,
+    bump_session_version,
+    require_auth_api,
     COOKIE_NAME,
     COOKIE_MAX_AGE,
     is_authenticated,
@@ -63,7 +67,7 @@ def _is_https_request(request: Request) -> bool:
 
 
 @auth_router.post("/api/auth/login")
-def api_login(payload: LoginRequest, request: Request, response: Response):
+def api_login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     """Validates passcode and sets persistent HTTP-only session cookie (30 days)."""
     key = _login_client_key(request)
     now = time.monotonic()
@@ -88,7 +92,7 @@ def api_login(payload: LoginRequest, request: Request, response: Response):
     with _login_lock:
         _login_failures.pop(key, None)
 
-    token = get_expected_token()
+    token = get_expected_token(db=db, request=request)
     response.set_cookie(
         key=COOKIE_NAME,
         value=token,
@@ -109,10 +113,34 @@ def api_login(payload: LoginRequest, request: Request, response: Response):
 
 
 @auth_router.post("/api/auth/logout")
-def api_logout(response: Response):
-    """Clears the persistent session cookie."""
-    response.delete_cookie(key=COOKIE_NAME, path="/")
+def api_logout(request: Request, response: Response):
+    """Clears the persistent session cookie on this device."""
+    response.delete_cookie(
+        key=COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+    )
     return {"status": "ok", "message": "Logged out"}
+
+
+@auth_router.post("/api/auth/logout-all", dependencies=[Depends(require_auth_api)])
+def api_logout_all(request: Request, response: Response, db: Session = Depends(get_db)):
+    """Revokes every active session cookie server-side and clears this device's cookie."""
+    new_version = bump_session_version(db=db, request=request)
+    response.delete_cookie(
+        key=COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+    )
+    return {
+        "status": "ok",
+        "message": "Logged out all devices.",
+        "session_version": new_version,
+    }
 
 
 @auth_router.get("/api/auth/status")
