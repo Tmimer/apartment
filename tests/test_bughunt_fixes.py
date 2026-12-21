@@ -681,3 +681,32 @@ def test_all_models_clip_long_strings_on_insert_and_update(api):
         db.query(DateSpot).delete()
         db.commit()
         db.close()
+
+
+# ---------- BUG-17: a grocery deleted on one phone stayed on the other phone's list ----------
+def test_grocery_sync_reports_deletions(api):
+    a = api.post("/groceries/api/items", json={"name": "Milk"}).json()
+    api.post("/groceries/api/items", json={"name": "Bread"})
+    listing = api.get("/groceries/api/items").json()
+    since, shown = listing["last_updated_at"], len(listing["items"])
+    assert api.get("/groceries/api/sync", params={"since": since, "count": shown}).json()["changed"] is False
+
+    item_id = (a.get("item") or a)["id"]
+    assert api.delete(f"/groceries/api/items/{item_id}").status_code == 200
+    synced = api.get("/groceries/api/sync", params={"since": since, "count": shown}).json()
+    assert synced["changed"] is True
+    assert "Milk" not in [i["name"] for i in synced["items"]]
+
+
+def test_grocery_sync_clears_list_when_everything_was_deleted(api):
+    created = api.post("/groceries/api/items", json={"name": "Eggs"}).json()
+    listing = api.get("/groceries/api/items").json()
+    api.delete(f"/groceries/api/items/{(created.get('item') or created)['id']}")
+    synced = api.get("/groceries/api/sync", params={"since": listing["last_updated_at"], "count": len(listing["items"])}).json()
+    assert synced["changed"] is True and synced["items"] == []
+
+
+def test_grocery_sync_without_count_keeps_old_behaviour(api):
+    api.post("/groceries/api/items", json={"name": "Rice"})
+    since = api.get("/groceries/api/items").json()["last_updated_at"]
+    assert api.get("/groceries/api/sync", params={"since": since}).json()["changed"] is False

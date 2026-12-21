@@ -193,19 +193,30 @@ def list_grocery_items(db: Session = Depends(get_db)):
 
 
 @groceries_router.get("/api/sync", dependencies=[Depends(require_auth_api)])
-def sync_groceries(since: Optional[str] = Query(None), db: Session = Depends(get_db)):
-    """Ultra-lightweight endpoint for 4-second visibility polling."""
+def sync_groceries(
+    since: Optional[str] = Query(None),
+    count: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+):
+    """Ultra-lightweight endpoint for 4-second visibility polling.
+
+    `count` is how many items the phone currently shows: a deletion on the other phone doesn't
+    change max(updated_at), so without it the deletion stayed visible until a full reload.
+    """
     latest_update = db.query(func.max(GroceryItem.updated_at)).scalar()
-    count = db.query(GroceryItem).count()
+    server_count = db.query(GroceryItem).count()
 
     if not latest_update:
+        # Everything was deleted: tell a phone that still shows items to clear them
+        if count:
+            return {"changed": True, "count": 0, "last_updated_at": None, "items": []}
         return {"changed": False, "count": 0, "last_updated_at": None}
 
     latest_iso = latest_update.isoformat()
 
     # Compare ISO strings
-    if since and since.strip() == latest_iso:
-        return {"changed": False, "last_updated_at": latest_iso, "count": count}
+    if since and since.strip() == latest_iso and (count is None or count == server_count):
+        return {"changed": False, "last_updated_at": latest_iso, "count": server_count}
 
     # If state changed, return full fresh items list in supermarket walking order
     items = sort_grocery_items_walking_order(db.query(GroceryItem).all())

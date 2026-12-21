@@ -3863,7 +3863,7 @@
           await loadGroceries();
           return;
         }
-        const url = `/groceries/api/sync?since=${encodeURIComponent(lastGroceryUpdate)}`;
+        const url = `/groceries/api/sync?since=${encodeURIComponent(lastGroceryUpdate)}&count=${(groceryItems || []).length}`;
         const res = await fetch(url, { headers: getAuthHeaders() });
         if (!res.ok) return;
         const data = await res.json();
