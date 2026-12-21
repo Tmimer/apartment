@@ -24,6 +24,8 @@ RECURRING_BILL_PRESETS = [
     {"category": "Date Night / Takeout", "icon": "🍕", "label": "Date Night / Takeout", "hebrew": "בילויים", "cadence": "Flexible"},
 ]
 
+_ILS_CURRENCY_CODES = {"ILS", "NIS", "₪", "SHEKEL", "SHEKELS", "ש\"ח", "שח"}
+
 _BILL_CATEGORIES = {
     "rent", "arnona", "electricity", "water", "internet",
     "gas / vaad bayit", "gas", "vaad bayit", "utilities",
@@ -632,6 +634,7 @@ def _ingest_splitwise_csv_text(csv_text: str, db: Session) -> dict:
         cost_idx = header_lower.index("cost")
     except ValueError:
         cost_idx = 3
+    currency_idx = header_lower.index("currency") if "currency" in header_lower else None
 
     tamir_idx, mikush_idx = _identify_member_columns(headers)
     if tamir_idx is None or mikush_idx is None:
@@ -642,6 +645,7 @@ def _ingest_splitwise_csv_text(csv_text: str, db: Session) -> dict:
 
     imported_count = 0
     skipped_duplicates = 0
+    skipped_foreign: List[str] = []
 
     for row in rows[header_idx + 1:]:
         if len(row) <= max(desc_idx, cost_idx, tamir_idx, mikush_idx):
@@ -659,6 +663,13 @@ def _ingest_splitwise_csv_text(csv_text: str, db: Session) -> dict:
 
         if cost <= 0 and abs(tamir_net) <= 0 and abs(mikush_net) <= 0:
             continue
+
+        # The ledger is in shekels: importing a USD/EUR row as ILS would silently skew the balance
+        if currency_idx is not None and currency_idx < len(row):
+            cur = row[currency_idx].strip().upper()
+            if cur and cur not in _ILS_CURRENCY_CODES:
+                skipped_foreign.append(f"{desc} ({cur})")
+                continue
 
         row_sig = f"{date_str}|{desc}|{cost:.2f}|{tamir_net:.2f}|{mikush_net:.2f}"
         ext_hash = hashlib.sha256(row_sig.encode("utf-8")).hexdigest()
@@ -723,7 +734,14 @@ def _ingest_splitwise_csv_text(csv_text: str, db: Session) -> dict:
         "status": "ok",
         "imported_count": imported_count,
         "skipped_duplicates": skipped_duplicates,
-        "message": f"Imported {imported_count} Splitwise transaction(s)" + (f" ({skipped_duplicates} duplicates skipped)" if skipped_duplicates else ""),
+        "skipped_foreign_currency": skipped_foreign,
+        "message": f"Imported {imported_count} Splitwise transaction(s)"
+        + (f" ({skipped_duplicates} duplicates skipped)" if skipped_duplicates else "")
+        + (
+            f". Skipped {len(skipped_foreign)} non-shekel row(s); add them by hand in ₪: {', '.join(skipped_foreign[:5])}"
+            + ("…" if len(skipped_foreign) > 5 else "")
+            if skipped_foreign else ""
+        ),
         "summary": compute_ledger_balance(db),
     }
 
