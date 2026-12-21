@@ -47,6 +47,10 @@ def _login_client_key(request: Request) -> str:
 
 
 def _recent_failures(key: str, now: float) -> Deque[float]:
+    if len(_login_failures) > 1000:
+        # Forget clients whose failures have all aged out so the table can't grow without bound
+        for stale in [k for k, q in _login_failures.items() if not q or now - q[-1] > LOGIN_WINDOW_SECONDS]:
+            _login_failures.pop(stale, None)
     q = _login_failures.setdefault(key, deque())
     while q and now - q[0] > LOGIN_WINDOW_SECONDS:
         q.popleft()

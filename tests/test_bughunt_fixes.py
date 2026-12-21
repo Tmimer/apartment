@@ -710,3 +710,17 @@ def test_grocery_sync_without_count_keeps_old_behaviour(api):
     api.post("/groceries/api/items", json={"name": "Rice"})
     since = api.get("/groceries/api/items").json()["last_updated_at"]
     assert api.get("/groceries/api/sync", params={"since": since}).json()["changed"] is False
+
+
+def test_login_throttle_table_forgets_stale_clients():
+    import routers.auth as auth
+
+    auth.reset_login_throttle()
+    try:
+        old = 0.0
+        for i in range(1005):
+            auth._login_failures[f"10.0.{i // 256}.{i % 256}"] = auth.deque([old])
+        auth._recent_failures("203.0.113.1", old + auth.LOGIN_WINDOW_SECONDS + 5)
+        assert len(auth._login_failures) == 1
+    finally:
+        auth.reset_login_throttle()
