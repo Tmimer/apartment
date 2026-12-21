@@ -11,9 +11,8 @@ import pytest
 from playwright.sync_api import sync_playwright, expect
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ARTIFACT_SCREENSHOT_DIR = (
-    r"C:\Users\tamir\.gemini\antigravity\brain\f49d9cbc-680d-44bc-89a6-0d20f5a1d651\e2e_screenshots"
-)
+# Screenshots go to E2E_SCREENSHOT_DIR when set, else a temp folder (was a path from one specific machine)
+ARTIFACT_SCREENSHOT_DIR = os.environ.get("E2E_SCREENSHOT_DIR") or os.path.join(tempfile.gettempdir(), "apartment_e2e_screenshots")
 
 
 def _find_free_port() -> int:
