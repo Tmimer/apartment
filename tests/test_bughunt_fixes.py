@@ -620,3 +620,16 @@ def test_brain_dump_clips_long_ai_text_to_column_sizes(api, monkeypatch):
         assert all(len(h.item_name) <= 255 for h in db.query(GroceryPurchaseHistory).all())
     finally:
         db.close()
+
+
+# ---------- OPEN-04: re-scanning an already committed receipt is flagged ----------
+def test_rescanning_committed_receipt_shows_warning(api):
+    text = "שופרסל\nחלב 3% 6.90\nלחם 9.90\nסה\"כ 16.80"
+    first = api.post("/api/receipts/parse", json={"receipt_text": text}).json()
+    assert first["warnings"] == []
+    commit = api.post("/api/receipts/commit", json={"merchant_name": first["merchant_name"], "paid_by": "Tamir", "items": first["items"]})
+    assert commit.status_code == 200
+    again = api.post("/api/receipts/parse", json={"receipt_text": text}).json()
+    assert any("already added" in w for w in again["warnings"])
+    other = api.post("/api/receipts/parse", json={"receipt_text": "שופרסל\nחלב 3% 6.90\nלחם 8.90\nסה\"כ 15.80"}).json()
+    assert not any("already added" in w for w in other["warnings"])

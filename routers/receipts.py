@@ -202,9 +202,45 @@ def _find_recent_duplicate_scan(db: Session, merchant: str, paid_by: str, total_
 PRINTED_TOTAL_TOLERANCE = 1.0  # ILS; small gaps come from rounding or a skipped bag fee
 
 
-def _receipt_review_warnings(items: List[dict], totals: dict, printed_total, currency) -> List[str]:
+RESCAN_LOOKBACK_DAYS = 60
+
+
+def _previously_committed_scan(db: Session, items: List[dict], total_amount: float) -> Optional[ReceiptScan]:
+    """Finds an earlier committed receipt with the same total and the same priced lines (any payer or split)."""
+    if not items or total_amount <= 0:
+        return None
+    since = utc_now() - datetime.timedelta(days=RESCAN_LOOKBACK_DAYS)
+    target = sorted((normalize_item_key(str(i.get("raw_name") or "")), round(float(i.get("net_price") or 0.0), 2)) for i in items)
+    candidates = (
+        db.query(ReceiptScan)
+        .filter(ReceiptScan.created_at >= since)
+        .order_by(ReceiptScan.created_at.desc())
+        .all()
+    )
+    for scan in candidates:
+        if abs(float(scan.total_amount or 0.0) - total_amount) > 0.005:
+            continue
+        try:
+            prev = json.loads(scan.items_json or "[]")
+        except ValueError:
+            continue
+        prev_key = sorted((normalize_item_key(str(i.get("raw_name") or "")), round(float(i.get("net_price") or 0.0), 2)) for i in prev)
+        if prev_key == target:
+            return scan
+    return None
+
+
+def _receipt_review_warnings(items: List[dict], totals: dict, printed_total, currency, db: Optional[Session] = None) -> List[str]:
     """Plain-language warnings shown above the receipt review so a misread receipt is not committed silently."""
     warnings: List[str] = []
+    if db is not None:
+        earlier = _previously_committed_scan(db, items, float(totals.get("total_amount") or 0.0))
+        if earlier is not None:
+            when = earlier.created_at.strftime("%d/%m/%Y") if earlier.created_at else "earlier"
+            warnings.append(
+                f"This looks like a receipt already added on {when} ({earlier.merchant_name}, ₪{float(earlier.total_amount):.2f}). "
+                "Don't commit it again unless it really is a second purchase."
+            )
     if not items:
         warnings.append("No items were found. Is this a receipt? Try a sharper, well-lit photo or paste the receipt text.")
     cur = (currency or "ILS").strip().upper()
@@ -365,7 +401,7 @@ async def parse_receipt_endpoint(
         totals = calculate_receipt_totals(enriched, paid_by=active_user)
         return {
             "status": "ok",
-            "warnings": _receipt_review_warnings(enriched, totals, None, "ILS"),
+            "warnings": _receipt_review_warnings(enriched, totals, None, "ILS", db),
             "merchant_name": merchant_name or "Supermarket Receipt",
             "receipt_type": receipt_type or "supermarket",
             "receipt_date": datetime.date.today().isoformat(),
@@ -392,7 +428,7 @@ async def parse_receipt_endpoint(
         return {
             "status": "ok",
             **parsed,
-            "warnings": _receipt_review_warnings(parsed["items"], totals, parsed.get("printed_total"), parsed.get("currency")),
+            "warnings": _receipt_review_warnings(parsed["items"], totals, parsed.get("printed_total"), parsed.get("currency"), db),
             "paid_by": active_user,
             "totals": totals,
             "matched_grocery_items": [
@@ -451,7 +487,7 @@ async def parse_receipt_endpoint(
     return {
         "status": "ok",
         **parsed,
-        "warnings": _receipt_review_warnings(parsed["items"], totals, parsed.get("printed_total"), parsed.get("currency")),
+        "warnings": _receipt_review_warnings(parsed["items"], totals, parsed.get("printed_total"), parsed.get("currency"), db),
         "paid_by": active_user,
         "totals": totals,
         "matched_grocery_items": [
