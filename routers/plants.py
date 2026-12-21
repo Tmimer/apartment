@@ -4,7 +4,7 @@ import datetime
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from pywebpush import webpush, WebPushException
@@ -291,7 +291,8 @@ def calculate_plant_metrics(plant: Plant, now: Optional[datetime.datetime] = Non
     predicted_interval_hours = (
         recent_interval_hours if recent_interval_hours is not None else baseline_interval_hours
     )
-    predicted_interval_hours = max(12.0, predicted_interval_hours)
+    # Clamp both ways so a bad stored value can never overflow the due-date math below
+    predicted_interval_hours = min(MAX_INTERVAL_HOURS, max(12.0, predicted_interval_hours))
 
     # 3. Guaranteed latest log is the last element of sorted_logs_asc
     if sorted_logs_asc:
@@ -481,22 +482,34 @@ def check_and_notify_due_plants(db: Session) -> dict:
 
 
 # ===================== PYDANTIC SCHEMAS =====================
+# A huge interval (e.g. 1e9 hours) overflowed the due-date math; the plant was saved first, so the
+# whole Plants tab then failed with HTTP 500 for everyone. One year is far beyond any real plant.
+MAX_INTERVAL_HOURS = 24.0 * 365
+FUTURE_WATERING_GRACE = datetime.timedelta(minutes=10)
+
+
+def _reject_future_watering(value: Optional[datetime.datetime]) -> Optional[datetime.datetime]:
+    if value is not None and normalize_utc(value) > utc_now() + FUTURE_WATERING_GRACE:
+        raise ValueError("Watering time can't be in the future. Check the date and time.")
+    return value
+
+
 class PlantCreate(BaseModel):
     name: str = Field(..., min_length=1)
     species_or_type: Optional[str] = None
     location_group: Optional[str] = "Apartment"
-    pot_size_liters: Optional[float] = None
+    pot_size_liters: Optional[float] = Field(None, ge=0, le=10000, allow_inf_nan=False)
     growth_stage: Optional[str] = "Vegetative"
-    initial_interval_hours: Optional[float] = 72.0
+    initial_interval_hours: Optional[float] = Field(72.0, gt=0, le=MAX_INTERVAL_HOURS, allow_inf_nan=False)
 
 
 class PlantUpdate(BaseModel):
     name: Optional[str] = None
     species_or_type: Optional[str] = None
     location_group: Optional[str] = None
-    pot_size_liters: Optional[float] = None
+    pot_size_liters: Optional[float] = Field(None, ge=0, le=10000, allow_inf_nan=False)
     growth_stage: Optional[str] = None
-    initial_interval_hours: Optional[float] = None
+    initial_interval_hours: Optional[float] = Field(None, gt=0, le=MAX_INTERVAL_HOURS, allow_inf_nan=False)
 
 
 class WaterLogCreate(BaseModel):
@@ -504,11 +517,15 @@ class WaterLogCreate(BaseModel):
     notes: Optional[str] = None
     watered_at: Optional[datetime.datetime] = None
 
+    _no_future = field_validator("watered_at")(_reject_future_watering)
+
 
 class WaterLogUpdate(BaseModel):
     soil_state: Optional[str] = Field(None, pattern="^(damp|ideal|bone_dry|quick|unmeasured|rain)$")
     notes: Optional[str] = None
     watered_at: Optional[datetime.datetime] = None
+
+    _no_future = field_validator("watered_at")(_reject_future_watering)
 
 
 class PushSubscriptionKeys(BaseModel):
