@@ -27,6 +27,10 @@ All fixes are on the `bughunt` branch, one commit per fix, each with regression 
 | BUG-15 | P2 | Money | Items without a split rule left out of receipt totals; a non-numeric AI amount crashed Brain Dump | Fixed `3672eae` |
 | BUG-16 | P1 | Money | Double-tap on a partial Settle Up recorded the payment twice | Fixed `cdec728` |
 | BUG-17 | P2 | Groceries | An item deleted on one phone stayed on the other phone's list for up to a minute | Fixed `7352d83` |
+| BUG-18 | P2 | Meals | Double-tap on Meal → Cart doubled every ingredient amount | Fixed `d445760` |
+| BUG-19 | P1 | Plants | One plant with a huge interval made the whole Plants tab fail with 500; future waterings accepted | Fixed `4c1d2a6` |
+| BUG-20 | P2 | UI | Validation errors showed "[object Object]" instead of the reason | Fixed `5dd9513` |
+| BUG-21 | P2 | API | Absurd integers (movie year 10^20, prep time) caused 500 instead of 422 | Fixed `ecb42d7` |
 | OPEN-01 | P1 | Security | Built-in default passcode and secret key if Render env vars are missing | Open, check Render |
 | OPEN-02 | P2 | Security | Session cookie can't be revoked server-side (`Secure` flag now fixed in `f205791`) | Partly fixed |
 | OPEN-03 | P2 | Security | `/health/audit-logs` is public | Open (decision below) |
@@ -36,8 +40,10 @@ All fixes are on the `bughunt` branch, one commit per fix, each with regression 
 | OPEN-07 | P2 | Voice | Gemini acceptance of `audio/webm` / `audio/mp4` from phones | Unverified |
 | OPEN-08 | P2 | Tests | Playwright e2e tests skip: Chromium not installed locally | Open |
 | OPEN-09 | P2 | PWA | Service worker failed to register in the test browser pane | Unverified |
+| OPEN-10 | P2 | Meals | Exporting the week to groceries twice adds the amounts again | Open (design choice) |
+| OPEN-11 | P2 | Plants | Watering reminders can arrive in the middle of the night | Open (suggestion) |
 
-Baseline before any change: 141 tests passed, 2 Playwright e2e tests skipped, pyflakes clean except unused imports, inline JS syntax OK. After the fixes: 268 passed, the same 2 skipped. New test files: `tests/test_bughunt_fixes.py` (regressions), `tests/test_money_logic.py` (split, balance and settle-up invariants, including a randomized history checked against an independent computation) and `tests/test_ai_failover_matrix.py` (every provider failure mode, with mocked HTTP). A sweep that sent empty, garbage and oversized bodies to every API route, with ids 1, 999999 and `abc`, found no HTTP 500s.
+Baseline before any change: 141 tests passed, 2 Playwright e2e tests skipped, pyflakes clean except unused imports, inline JS syntax OK. After the fixes: 281 passed, the same 2 skipped. New test files: `tests/test_bughunt_fixes.py` (regressions), `tests/test_money_logic.py` (split, balance and settle-up invariants, including a randomized history checked against an independent computation) and `tests/test_ai_failover_matrix.py` (every provider failure mode, with mocked HTTP). A sweep that sent empty, garbage and oversized bodies to every API route, with ids 1, 999999 and `abc`, found no HTTP 500s.
 
 ---
 
@@ -157,6 +163,26 @@ This parser runs when no AI key is set, or for typed text when every AI provider
 - **Repro:** two items on the list; phone A deletes the older one. Phone B's 5-second sync asks "anything newer than max(updated_at)?", and a deletion doesn't change that, so B keeps showing the deleted item until the 60-second full reload. While shopping together, that can mean buying something already crossed off.
 - **Fix:** the phone sends how many items it shows, and the server reports a change when the count differs, including when the list becomes empty. Clients without the count behave as before.
 
+### BUG-18 (P2): Double-tap on Meal → Cart doubled ingredient amounts
+- **Where:** `templates/hub.html` `submitMealToCart`.
+- **Repro:** two pushes of a recipe with "Onion 3 pcs" → the list shows Onion 6 pcs (checked with two API calls; the server adds the amounts on every push, as designed).
+- **Fix:** the button ignores taps while a push is in flight.
+
+### BUG-19 (P1): One plant could take down the whole Plants tab
+- **Where:** `routers/plants.py` `PlantCreate`/`PlantUpdate`, `WaterLogCreate`/`WaterLogUpdate`, `calculate_plant_metrics`.
+- **Repro:** create a plant with `initial_interval_hours: 1e9`. The plant is saved, then the due-date math overflows (`OverflowError: date value out of range`), and from then on `GET /plants/api/list` returns 500 for everyone. A watering dated days in the future was also accepted, which pushed the next reminder out by days.
+- **Fix:** intervals must be above 0 and at most one year; pot size and intervals must be finite; waterings more than 10 minutes in the future are rejected with a clear message. The metric math also clamps any bad value already stored, so an existing row can't break the list.
+
+### BUG-20 (P2): Validation errors showed "[object Object]"
+- **Where:** `templates/hub.html` `apiErrorMessage()`, used by every form that reports a server error.
+- **Repro:** any 422 (for example a CUSTOM split that doesn't add up, or a future watering time) displayed "[object Object]", because FastAPI sends `detail` as a list and the forms passed it straight to `new Error()`. The plant forms threw away the server's reason entirely.
+- **Fix:** one helper turns string or list details into readable text, such as "watered at: Watering time can't be in the future."
+
+### BUG-21 (P2): Absurd integers caused HTTP 500
+- **Where:** `routers/dates.py` movie payloads, `routers/meals.py` `MealCreatePayload`.
+- **Repro:** a movie with `release_year: 10**20` → 500. On Postgres, anything above 2,147,483,647 would also fail.
+- **Fix:** release year 1870–2200, runtime 0–2000 minutes, prep time 0–10000 minutes.
+
 ---
 
 ## Open (not fixed here)
@@ -187,6 +213,12 @@ Android Chrome records `audio/webm` (Opus) and iOS records `audio/mp4`. I'm not 
 
 ### OPEN-09 (P2, unverified): Service worker registration
 In the desktop app's browser pane, `/sw.js` registration failed with "unknown error fetching the script", although the server returns it with 200 and the right headers. This is probably a limitation of that pane; check on a real phone that the PWA still installs.
+
+### OPEN-10 (P2, design choice): Exporting the week to groceries twice adds the amounts again
+Confirmed with API calls: exporting a week with "Onion 3 pcs" twice turns an existing "Onion 6 pcs" into 12. Summing is documented behaviour (it merges with what is already on the list), and the button asks for confirmation first, so I left it. If re-exporting after changing the plan is common, a "replace planned amounts" mode would be the fix.
+
+### OPEN-11 (P2, suggestion): Watering reminders at night
+The reminder worker runs every 30 minutes around the clock, so a plant that becomes due at 03:00 sends a push to both phones at 03:00. Each plant still reminds at most once every 16 hours. A quiet-hours window (for example 22:00–08:00 Israel time) would be a small change, but it changes behaviour, so I left it for Tmimer to decide.
 
 ## Privacy note (public repo)
 No API keys, tokens or database passwords were found anywhere in the git history (all 52 commits were scanned; every match was a placeholder or a test fixture). The public repo does include the household's first names (README, UI, prompts) and the Supabase project ref in `DEPLOYMENT.md`. Neither is a secret, but Tmimer may prefer to make the repo private if it doesn't need to be public.
