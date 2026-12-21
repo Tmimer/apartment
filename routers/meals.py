@@ -11,10 +11,9 @@ from models.meals import Meal, MealIngredient, MealPlan, FridgeItem
 from models.groceries import GroceryItem, GROCERY_CATEGORIES
 from security import require_auth_api, get_active_profile
 from services.gemini_service import (
-    _canonical_alias_groups,
+    item_matches_grocery_name,
     classify_grocery_metadata,
     infer_grocery_category,
-    normalize_item_key,
 )
 
 meals_router = APIRouter(prefix="/meals", tags=["meals"])
@@ -478,20 +477,16 @@ def preview_meal_to_cart(meal_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Meal not found")
 
     active_groceries = db.query(GroceryItem).filter(GroceryItem.is_checked == False).all()
-    active_names = set()
-    for g in active_groceries:
-        if g.name:
-            active_names.add(normalize_item_key(g.name))
-            active_names.update(_canonical_alias_groups(g.name))
+    active_grocery_names = [g.name for g in active_groceries if g.name]
 
     ingredients_preview = []
     for ing in meal.ingredients:
-        norm = normalize_item_key(ing.ingredient_name)
         meta = classify_grocery_metadata(ing.ingredient_name, explicit_category=ing.category)
         aisle = meta["category"]
-        already_on_list = norm in active_names or any(
-            norm and g_name and (norm in g_name or g_name in norm)
-            for g_name in active_names
+        # Same whole-word / dictionary-aware matching as receipts: substring checks marked sesame
+        # as "already on the list" when garlic was, so it started unticked and was never added.
+        already_on_list = any(
+            item_matches_grocery_name([ing.ingredient_name], g_name) for g_name in active_grocery_names
         )
         ingredients_preview.append({
             "id": ing.id,

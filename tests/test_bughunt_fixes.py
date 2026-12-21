@@ -869,3 +869,15 @@ def test_brain_dump_bought_steak_does_not_check_off_tea(api, monkeypatch):
         assert db.query(GroceryItem).filter(GroceryItem.name == "Tea").one().is_checked is False
     finally:
         db.close()
+
+
+def test_meal_cart_preview_does_not_mark_sesame_as_already_on_list(api):
+    api.post("/groceries/api/items", json={"name": "שום"})
+    meal = api.post("/meals/api/meals", json={"title": "Salad", "ingredients": [
+        {"ingredient_name": "שומשום", "amount": 1, "unit": "pack"},
+        {"ingredient_name": "שום", "amount": 2, "unit": "pcs"},
+    ]}).json()
+    meal_id = (meal.get("meal") or meal)["id"]
+    preview = api.get(f"/meals/api/meals/{meal_id}/cart-preview").json()["ingredients"]
+    flags = {i["ingredient_name"]: i["already_on_grocery_list"] for i in preview}
+    assert flags == {"שומשום": False, "שום": True}
