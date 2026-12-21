@@ -8695,8 +8695,14 @@
         if (res.ok) {
           showToast('Deleted expense');
           loadLedgerSummary();
+        } else {
+          const data = await res.json().catch(() => ({}));
+          showToast(data.detail || `Could not delete (HTTP ${res.status})`);
+          loadLedgerSummary();
         }
-      } catch (err) {}
+      } catch (err) {
+        showToast('Could not delete: no connection. Try again.');
+      }
     }
 
     function openSettleUpModal() {
@@ -8710,10 +8716,13 @@
       openModal('settle-up-modal');
     }
 
+    let isSubmittingSettleUp = false;
     async function submitSettleUp() {
+      if (isSubmittingSettleUp) return;
       const amtVal = parseFloat(document.getElementById('settle-input-amount').value);
       const note = document.getElementById('settle-input-note').value.trim();
 
+      isSubmittingSettleUp = true;
       try {
         const res = await fetch('/api/ledger/settle', {
           method: 'POST',
@@ -8728,6 +8737,8 @@
         loadLedgerSummary();
       } catch (err) {
         alert(err.message);
+      } finally {
+        isSubmittingSettleUp = false;
       }
     }
 

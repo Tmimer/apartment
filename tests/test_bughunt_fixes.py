@@ -633,3 +633,22 @@ def test_rescanning_committed_receipt_shows_warning(api):
     assert any("already added" in w for w in again["warnings"])
     other = api.post("/api/receipts/parse", json={"receipt_text": "שופרסל\nחלב 3% 6.90\nלחם 8.90\nסה\"כ 15.80"}).json()
     assert not any("already added" in w for w in other["warnings"])
+
+
+# ---------- BUG-17: double-tap on a partial Settle Up recorded the payment twice ----------
+def test_partial_settle_double_tap_records_payment_once(api):
+    from concurrent.futures import ThreadPoolExecutor
+
+    api.post("/api/ledger/transactions", json={"description": "x", "total_amount": 100, "paid_by": "Tamir"})  # Mikush owes 50
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: api.post("/api/ledger/settle", json={"amount": 10}).json(), range(2)))
+    assert sorted(bool(r.get("duplicate")) for r in results) == [False, True]
+    s = api.get("/api/ledger/summary").json()
+    assert s["net_balance"] == 40.0
+    assert len(s["settlement_history"]) == 1
+
+
+def test_hub_guards_settle_up_and_reports_delete_errors():
+    html = open(os.path.join(ROOT_DIR, "templates", "hub.html"), encoding="utf-8").read()
+    assert "if (isSubmittingSettleUp) return;" in html
+    assert "Could not delete (HTTP ${res.status})" in html

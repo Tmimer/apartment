@@ -1,4 +1,5 @@
 import csv
+import threading
 import io
 import hashlib
 import datetime
@@ -23,6 +24,9 @@ RECURRING_BILL_PRESETS = [
     {"category": "Gas / Vaad Bayit", "icon": "🔥", "label": "Gas / Vaad Bayit (גז / ועד)", "hebrew": "גז / ועד בית", "cadence": "Monthly"},
     {"category": "Date Night / Takeout", "icon": "🍕", "label": "Date Night / Takeout", "hebrew": "בילויים", "cadence": "Flexible"},
 ]
+
+DUPLICATE_SETTLE_WINDOW_SECONDS = 60
+_SETTLE_LOCK = threading.Lock()
 
 _ILS_CURRENCY_CODES = {"ILS", "NIS", "₪", "SHEKEL", "SHEKELS", "ש\"ח", "שח"}
 
@@ -782,6 +786,12 @@ def settle_up_ledger(
     - Full settle-up zeroes the running balance and archives all unsettled transactions into Settlement History.
     - Partial settle-up logs the payment and inserts an offsetting adjustment so the remaining balance stays active.
     """
+    # Serialized so a double-tap cannot record the same payment twice (see the duplicate check below)
+    with _SETTLE_LOCK:
+        return _settle_up_locked(payload, request, db)
+
+
+def _settle_up_locked(payload: SettleUpPayload, request: Request, db: Session) -> dict:
     active_user = payload.settled_by or get_active_profile(request)
     balance_info = compute_ledger_balance(db)
     balance_before = balance_info["net_balance"]
@@ -803,6 +813,31 @@ def settle_up_ledger(
         is_full = False
 
     now = utc_now()
+
+    if not is_full:
+        recent = (
+            db.query(LedgerSettlement)
+            .filter(
+                LedgerSettlement.is_full_settlement == False,
+                LedgerSettlement.payer == payer,
+                LedgerSettlement.amount == settle_amount,
+                LedgerSettlement.settled_at >= now - datetime.timedelta(seconds=DUPLICATE_SETTLE_WINDOW_SECONDS),
+            )
+            .first()
+        )
+        if recent is not None:
+            return {
+                "status": "ok",
+                "duplicate": True,
+                "is_full_settlement": False,
+                "settled_amount": settle_amount,
+                "payer": payer,
+                "payee": payee,
+                "balance_before": balance_before,
+                "balance_after": balance_before,
+                "message": f"This ₪{settle_amount:.2f} payment was already recorded a moment ago, so it was not added twice.",
+                "summary": compute_ledger_balance(db),
+            }
 
     if is_full:
         balance_after = 0.0
