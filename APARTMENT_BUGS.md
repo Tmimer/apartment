@@ -26,6 +26,7 @@ All fixes are on the `bughunt` branch, one commit per fix, each with regression 
 | BUG-14 | P2 | Voice | Browser-speech fallback always English; one rate limit made it stick until reload | Fixed `6fd0b45` |
 | BUG-15 | P2 | Money | Items without a split rule left out of receipt totals; a non-numeric AI amount crashed Brain Dump | Fixed `3672eae` |
 | BUG-16 | P1 | Money | Double-tap on a partial Settle Up recorded the payment twice | Fixed `cdec728` |
+| BUG-17 | P2 | Groceries | An item deleted on one phone stayed on the other phone's list for up to a minute | Fixed `7352d83` |
 | OPEN-01 | P1 | Security | Built-in default passcode and secret key if Render env vars are missing | Open, check Render |
 | OPEN-02 | P2 | Security | Session cookie can't be revoked server-side (`Secure` flag now fixed in `f205791`) | Partly fixed |
 | OPEN-03 | P2 | Security | `/health/audit-logs` is public | Open (decision below) |
@@ -36,7 +37,7 @@ All fixes are on the `bughunt` branch, one commit per fix, each with regression 
 | OPEN-08 | P2 | Tests | Playwright e2e tests skip: Chromium not installed locally | Open |
 | OPEN-09 | P2 | PWA | Service worker failed to register in the test browser pane | Unverified |
 
-Baseline before any change: 141 tests passed, 2 Playwright e2e tests skipped, pyflakes clean except unused imports, inline JS syntax OK. After the fixes: 263 passed, the same 2 skipped. New test files: `tests/test_bughunt_fixes.py` (regressions), `tests/test_money_logic.py` (split, balance and settle-up invariants, including a randomized history checked against an independent computation) and `tests/test_ai_failover_matrix.py` (every provider failure mode, with mocked HTTP). A sweep that sent empty, garbage and oversized bodies to every API route, with ids 1, 999999 and `abc`, found no HTTP 500s.
+Baseline before any change: 141 tests passed, 2 Playwright e2e tests skipped, pyflakes clean except unused imports, inline JS syntax OK. After the fixes: 268 passed, the same 2 skipped. New test files: `tests/test_bughunt_fixes.py` (regressions), `tests/test_money_logic.py` (split, balance and settle-up invariants, including a randomized history checked against an independent computation) and `tests/test_ai_failover_matrix.py` (every provider failure mode, with mocked HTTP). A sweep that sent empty, garbage and oversized bodies to every API route, with ids 1, 999999 and `abc`, found no HTTP 500s.
 
 ---
 
@@ -151,6 +152,11 @@ This parser runs when no AI key is set, or for typed text when every AI provider
 - **Repro:** in the browser at phone size, Settle Up with a ₪10 partial amount, tap twice → two partial settlements, and the balance dropped by ₪20 (47.29 → 27.29).
 - **Fix:** settle-ups are serialized; an identical partial payment (same payer and amount) within 60 s returns `duplicate: true` instead of recording it again; the button ignores taps while a request is in flight. A failed expense delete now shows a message instead of doing nothing.
 
+### BUG-17 (P2): Deletions didn't reach the other phone's live grocery list
+- **Where:** `routers/groceries.py` `sync_groceries`; `templates/hub.html` `pollGrocerySync`.
+- **Repro:** two items on the list; phone A deletes the older one. Phone B's 5-second sync asks "anything newer than max(updated_at)?", and a deletion doesn't change that, so B keeps showing the deleted item until the 60-second full reload. While shopping together, that can mean buying something already crossed off.
+- **Fix:** the phone sends how many items it shows, and the server reports a change when the count differs, including when the list becomes empty. Clients without the count behave as before.
+
 ---
 
 ## Open (not fixed here)
@@ -177,7 +183,7 @@ AI-provided names, units, categories, descriptions and merchant names are now cl
 Android Chrome records `audio/webm` (Opus) and iOS records `audio/mp4`. I'm not sure Gemini accepts WebM audio: its documented audio list may not include it. The app falls back to Groq Whisper, which accepts both, but only if `GROQ_API_KEY` is set. **Action:** record one voice Brain Dump on each phone and check the banner says it was transcribed.
 
 ### OPEN-08 (P2): e2e tests skip locally
-`tests/test_e2e_hub.py` needs Playwright's Chromium (`python -m playwright install chromium`), which I didn't download. That file also hard-codes a screenshot folder from another machine.
+`tests/test_e2e_hub.py` needs Playwright's Chromium (`python -m playwright install chromium`), which I didn't download. Its screenshot folder was hard-coded to a path on another machine; it now uses `E2E_SCREENSHOT_DIR` or a temp folder (`7e98342`).
 
 ### OPEN-09 (P2, unverified): Service worker registration
 In the desktop app's browser pane, `/sw.js` registration failed with "unknown error fetching the script", although the server returns it with 200 and the right headers. This is probably a limitation of that pane; check on a real phone that the PWA still installs.
