@@ -53,6 +53,11 @@ def _recent_failures(key: str, now: float) -> Deque[float]:
     return q
 
 
+def _is_https_request(request: Request) -> bool:
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return proto == "https" or request.url.scheme == "https"
+
+
 @auth_router.post("/api/auth/login")
 def api_login(payload: LoginRequest, request: Request, response: Response):
     """Validates passcode and sets persistent HTTP-only session cookie (30 days)."""
@@ -86,7 +91,9 @@ def api_login(payload: LoginRequest, request: Request, response: Response):
         max_age=COOKIE_MAX_AGE,
         httponly=True,
         samesite="lax",
-        secure=False,  # Can run on localhost without HTTPS, Render handles HTTPS proxying
+        # Secure on HTTPS (Render terminates TLS and sets X-Forwarded-Proto) so the cookie is never sent
+        # over plain HTTP; stays off for http://localhost development.
+        secure=_is_https_request(request),
         path="/"
     )
     return {
