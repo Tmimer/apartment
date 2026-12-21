@@ -239,3 +239,4 @@ No API keys, tokens or database passwords were found anywhere in the git history
 2. **Render → apartment-hub → Environment:** check that `APP_PASSCODE` (long, not the README default) and `SECRET_KEY` (random, 32+ characters) are both set (OPEN-01). If either was missing, set it. Setting or changing either one logs both phones out once.
 3. **After deploying, on both phones:** record one voice Brain Dump in Hebrew and check it is transcribed (OPEN-07), and check that the app still installs to the home screen (OPEN-09).
 4. **Optional:** make the GitHub repo private if it doesn't need to be public (privacy note above).
+5. **Two small design calls (no rush):** should re-exporting the week replace the planned amounts instead of adding them (OPEN-10)? And should plant reminders stay quiet at night, say 22:00–08:00 (OPEN-11)? Either is a quick change once you decide.
