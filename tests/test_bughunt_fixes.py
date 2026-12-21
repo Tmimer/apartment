@@ -729,3 +729,71 @@ def test_login_throttle_table_forgets_stale_clients():
 def test_hub_guards_meal_to_cart_against_double_tap():
     html = open(os.path.join(ROOT_DIR, "templates", "hub.html"), encoding="utf-8").read()
     assert "if (isPushingMealToCart) return;" in html
+
+
+# ---------- BUG-18: one plant with an extreme interval broke the whole Plants tab ----------
+@pytest.mark.parametrize("interval", [1e9, 0, -24, 24 * 366])
+def test_plant_interval_out_of_range_is_rejected_and_list_keeps_working(api, interval):
+    r = api.post("/plants/api/plants", json={"name": "Basil", "initial_interval_hours": interval})
+    assert r.status_code == 422
+    assert api.get("/plants/api/list").status_code == 200
+
+
+def test_plant_list_survives_a_bad_interval_already_in_the_database(api):
+    from models.plants import Plant
+
+    db = api.Session()
+    try:
+        db.add(Plant(name="Legacy", initial_interval_hours=1e9))
+        db.commit()
+        r = api.get("/plants/api/list")
+        assert r.status_code == 200
+        legacy = next(p for p in r.json()["plants"] if p["name"] == "Legacy")
+        assert legacy["predicted_interval_hours"] <= 24 * 365
+    finally:
+        db.query(Plant).filter(Plant.name == "Legacy").delete()
+        db.commit()
+        db.close()
+
+
+def test_watering_in_the_future_is_rejected(api):
+    import datetime as dt
+
+    plant_id = api.post("/plants/api/plants", json={"name": "Mint"}).json()["id"]
+    future = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=3)).isoformat()
+    assert api.post(f"/plants/api/water/{plant_id}", json={"soil_state": "ideal", "watered_at": future}).status_code == 422
+    ok = api.post(f"/plants/api/water/{plant_id}", json={"soil_state": "ideal", "watered_at": dt.datetime.now(dt.timezone.utc).isoformat()})
+    assert ok.status_code == 200
+    api.delete(f"/plants/api/plants/{plant_id}")
+
+
+# ---------- BUG-19: validation errors (422) showed "[object Object]" instead of the reason ----------
+def test_api_error_message_helper_reads_string_and_validation_details():
+    import re
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    html = open(os.path.join(ROOT_DIR, "templates", "hub.html"), encoding="utf-8").read()
+    m = re.search(r"function apiErrorMessage\(data, fallback\) \{[\s\S]*?\r?\n    \}\r?\n", html)
+    assert m, "apiErrorMessage() missing from hub.html"
+    cases = [
+        {"detail": "Too many wrong passcodes."},
+        {"detail": [{"loc": ["body", "initial_interval_hours"], "msg": "Input should be less than or equal to 8760"}]},
+        {"detail": [{"loc": ["body", "watered_at"], "msg": "Value error, Watering time can't be in the future."}]},
+        {},
+        None,
+    ]
+    script = m.group(0) + f"\nconsole.log(JSON.stringify({json.dumps(cases)}.map(d => apiErrorMessage(d, 'fallback'))));"
+    out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=True).stdout)
+    assert out == [
+        "Too many wrong passcodes.",
+        "initial interval hours: Input should be less than or equal to 8760",
+        "watered at: Watering time can't be in the future.",
+        "fallback",
+        "fallback",
+    ]
+    assert "new Error(data.detail ||" not in html
+    assert 'throw new Error("Failed to save plant")' not in html

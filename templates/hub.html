@@ -4845,7 +4845,7 @@
         });
 
         const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Export failed");
+        if (!res.ok) throw new Error(apiErrorMessage(data, "Export failed"));
 
         showToast(`🎉 Exported ${data.exported_count} ingredients to Grocery list!`, () => {
           switchTab('groceries');
@@ -5065,7 +5065,7 @@
           headers: getAuthHeaders(),
           body: JSON.stringify({ soil_state: soilState, notes: notes })
         });
-        if (!res.ok) throw new Error("Failed to log watering");
+        if (!res.ok) throw new Error(apiErrorMessage(await res.json().catch(() => ({})), "Failed to log watering"));
         const msg = (soilState === 'quick' || soilState === 'rain' || soilState === 'unmeasured')
           ? (currentProfile === 'Mikush' ? "🌸 Watered! (Pace preserved)" : "💧 Watered! (Pace preserved)")
           : (currentProfile === 'Mikush' ? "🌸 Watered with love!" : "💧 Logged watering!");
@@ -5176,7 +5176,7 @@
             body: JSON.stringify(payload)
           });
         }
-        if (!res.ok) throw new Error("Failed to save plant");
+        if (!res.ok) throw new Error(apiErrorMessage(await res.json().catch(() => ({})), "Failed to save plant"));
         closeModal('plant-modal');
         await fetchPlants();
       } catch (err) {
@@ -5300,7 +5300,7 @@
           headers: getAuthHeaders(),
           body: JSON.stringify(payload)
         });
-        if (!res.ok) throw new Error("Failed to record past log");
+        if (!res.ok) throw new Error(apiErrorMessage(await res.json().catch(() => ({})), "Failed to record past log"));
         await openHistoryModal(activeHistoryPlantId);
         await fetchPlants();
       } catch (err) {
@@ -5338,6 +5338,21 @@
         document.querySelectorAll('.modal-overlay.open').forEach(m => m.classList.remove('open'));
       }
     });
+
+    // FastAPI returns `detail` as a string, or as a list of {loc, msg} for validation (422) errors;
+    // new Error(list) showed "[object Object]" on the phone.
+    function apiErrorMessage(data, fallback) {
+      const d = data && data.detail;
+      if (typeof d === 'string' && d.trim()) return d;
+      if (Array.isArray(d) && d.length) {
+        return d.map(e => {
+          const msg = String((e && e.msg) || e || '').replace(/^Value error, /, '');
+          const field = e && Array.isArray(e.loc) ? e.loc[e.loc.length - 1] : '';
+          return field && typeof field === 'string' && !msg.includes(field) ? `${field.replace(/_/g, ' ')}: ${msg}` : msg;
+        }).join(' · ');
+      }
+      return fallback;
+    }
 
     function escapeHtml(str) {
       if (!str) return '';
@@ -7646,7 +7661,7 @@
           body: JSON.stringify({ ingredient_ids: ingredientIds, multiplier: 1.0 })
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Failed to push ingredients');
+        if (!res.ok) throw new Error(apiErrorMessage(data, 'Failed to push ingredients'));
         closeModal('meal-to-cart-modal');
         showToast(data.message || `Pushed ${data.pushed_count} item(s) to Grocery List!`);
         if (currentTab !== 'groceries') {
@@ -8092,7 +8107,7 @@
         }
         if (!res.ok) {
           if (isVoiceAudio && res.status === 422 && data && data.error_code === 'NO_SPEECH_DETECTED') {
-            _showBrainDumpError(data.detail || "Didn't catch that — try again closer to the mic");
+            _showBrainDumpError(apiErrorMessage(data, "Didn't catch that — try again closer to the mic"));
             return;
           }
           if (isVoiceAudio && data && (data.error_code === 'GEMINI_API_KEY_MISSING' || data.error_code === 'AI_RATE_LIMITED')) {
@@ -8109,7 +8124,7 @@
             _startWebSpeechFallback(msg);
             return;
           }
-          throw new Error(data.detail || `Brain Dump failed (HTTP ${res.status})`);
+          throw new Error(apiErrorMessage(data, `Brain Dump failed (HTTP ${res.status})`));
         }
         const input = document.getElementById('brain-dump-input');
         if (input) {
@@ -8212,7 +8227,7 @@
         }
 
         if (!res.ok) {
-          throw new Error(data.detail || `Could not parse receipt (HTTP ${res.status})`);
+          throw new Error(apiErrorMessage(data, `Could not parse receipt (HTTP ${res.status})`));
         }
         currentReceiptReview = data;
         if (statusEl) {
@@ -8289,7 +8304,7 @@
           })
         }, 95000);
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.detail || 'Could not parse receipt text');
+        if (!res.ok) throw new Error(apiErrorMessage(data, 'Could not parse receipt text'));
         currentReceiptReview = data;
         renderReceiptReview();
       } catch (err) {
@@ -8438,7 +8453,7 @@
           })
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Failed to commit receipt');
+        if (!res.ok) throw new Error(apiErrorMessage(data, 'Failed to commit receipt'));
         currentReceiptReview = null;
         lastSelectedReceiptFile = null;
         const statusEl = document.getElementById('receipt-photo-status');
@@ -8681,7 +8696,7 @@
           })
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Failed to log expense');
+        if (!res.ok) throw new Error(apiErrorMessage(data, 'Failed to log expense'));
         closeModal('ledger-expense-modal');
         showToast(`Logged ₪${amount.toFixed(2)} for ${desc}`);
         if (data.summary) renderLedgerSummary({ ...(ledgerSummaryData || {}), ...data.summary });
@@ -8702,7 +8717,7 @@
           loadLedgerSummary();
         } else {
           const data = await res.json().catch(() => ({}));
-          showToast(data.detail || `Could not delete (HTTP ${res.status})`);
+          showToast(apiErrorMessage(data, `Could not delete (HTTP ${res.status})`));
           loadLedgerSummary();
         }
       } catch (err) {
@@ -8735,7 +8750,7 @@
           body: JSON.stringify({ amount: isNaN(amtVal) ? null : amtVal, note: note || null })
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Failed to settle up');
+        if (!res.ok) throw new Error(apiErrorMessage(data, 'Failed to settle up'));
         closeModal('settle-up-modal');
         showToast(data.message || 'Settled up!');
         triggerSparkleBurst(window.innerWidth / 2, 100, currentProfile === 'Mikush');
@@ -8766,7 +8781,7 @@
           body: JSON.stringify({ ahead_user: ahead, amount: amt, note: note || 'Starting balance' })
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Failed to set starting balance');
+        if (!res.ok) throw new Error(apiErrorMessage(data, 'Failed to set starting balance'));
         closeModal('initial-balance-modal');
         showToast(data.message);
         loadLedgerSummary();
@@ -8795,7 +8810,7 @@
           body: formData
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'CSV import failed');
+        if (!res.ok) throw new Error(apiErrorMessage(data, 'CSV import failed'));
         closeModal('splitwise-import-modal');
         fileInput.value = '';
         showToast(data.message || 'Imported Splitwise CSV!');
