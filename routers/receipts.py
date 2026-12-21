@@ -140,6 +140,14 @@ _MEMBER_ALIASES = {
 }
 
 
+def _clip(value, max_len: int) -> Optional[str]:
+    """Trims AI/free text to its database column size (Postgres rejects longer values with an error)."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text[:max_len] if text else None
+
+
 def _normalize_member_name(raw) -> Optional[str]:
     """Maps AI/free-text names ('tamir', 'TAMIR', 'תמיר') to 'Tamir' / 'Mikush'; None when unknown."""
     if not isinstance(raw, str):
@@ -585,7 +593,7 @@ def _commit_reviewed_receipt_locked(payload: ReceiptCommitPayload, request: Requ
             detail="This receipt has no priced items, so nothing was added to the ledger. Rescan or paste the receipt text.",
         )
 
-    merchant = (payload.merchant_name or "Supermarket Receipt").strip()
+    merchant = _clip(payload.merchant_name, 240) or "Supermarket Receipt"
 
     # A double-tap on Commit (or a retried request on a slow connection) must not log the same receipt twice
     duplicate = _find_recent_duplicate_scan(db, merchant, payload.paid_by, totals["total_amount"], final_items, now)
@@ -640,7 +648,7 @@ def _commit_reviewed_receipt_locked(payload: ReceiptCommitPayload, request: Requ
 
     scan = ReceiptScan(
         merchant_name=merchant,
-        receipt_type=payload.receipt_type or "supermarket",
+        receipt_type=_clip(payload.receipt_type, 50) or "supermarket",
         paid_by=payload.paid_by,
         total_amount=totals["total_amount"],
         shared_total=totals["shared_50_50_total"],
@@ -899,7 +907,7 @@ async def execute_brain_dump(
 
     # 2. Execute items_to_add
     for add_it in intents.get("items_to_add", []):
-        name = (add_it.get("name") or "").strip()
+        name = _clip(add_it.get("name"), 255) or ""
         if not name:
             continue
         meta = classify_grocery_metadata(
@@ -923,7 +931,7 @@ async def execute_brain_dump(
             existing_checked.default_split = default_split
             existing_checked.typical_depletion_days = typical_days
             existing_checked.amount = add_it.get("amount") or existing_checked.amount
-            existing_checked.unit = add_it.get("unit") or existing_checked.unit
+            existing_checked.unit = _clip(add_it.get("unit"), 30) or existing_checked.unit
             existing_checked.added_by = active_user
             existing_checked.updated_at = now
             added_items.append({
@@ -943,7 +951,7 @@ async def execute_brain_dump(
                 new_g = GroceryItem(
                     name=name,
                     amount=add_it.get("amount"),
-                    unit=add_it.get("unit"),
+                    unit=_clip(add_it.get("unit"), 30),
                     category=aisle,
                     default_split=default_split,
                     typical_depletion_days=typical_days,
@@ -979,8 +987,8 @@ async def execute_brain_dump(
         else:
             t_share, m_share = round(amt, 2), 0.0
 
-        desc = (exp.get("description") or "Brain Dump Expense").strip()
-        cat = (exp.get("category") or "Groceries").strip()
+        desc = _clip(exp.get("description"), 255) or "Brain Dump Expense"
+        cat = _clip(exp.get("category"), 50) or "Groceries"
         tx = LedgerTransaction(
             description=desc,
             category=cat,

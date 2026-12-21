@@ -137,11 +137,11 @@ def record_purchase_event(
         return
     resolved_cat = infer_grocery_category(clean_name, category)
     db.add(GroceryPurchaseHistory(
-        item_name=clean_name,
-        normalized_name=norm,
+        item_name=clean_name[:255],
+        normalized_name=norm[:255],
         category=resolved_cat,
         amount=amount,
-        unit=unit,
+        unit=(unit or None) and str(unit)[:30],
         source=source,
         purchased_by=purchased_by or "Tamir",
         purchased_at=purchased_at or utc_now(),

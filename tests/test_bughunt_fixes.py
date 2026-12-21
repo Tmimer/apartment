@@ -562,3 +562,61 @@ def test_voice_fallback_defaults_to_hebrew_on_hebrew_phone_and_rate_limit_is_tem
     assert "startsWith('he')" in html and "? 'he-IL' : 'en-US'" in html
     assert "brainDumpSpeechFallbackUntil = Date.now() + waitSec * 1000;" in html
     assert "if (Date.now() < brainDumpSpeechFallbackUntil)" in html
+
+
+# ---------- OPEN-02 (partial): session cookie is Secure behind HTTPS ----------
+@pytest.mark.parametrize("headers,secure", [({"X-Forwarded-Proto": "https"}, True), ({}, False)])
+def test_login_cookie_secure_flag_follows_https(headers, secure):
+    from fastapi.testclient import TestClient
+    from plants_app import app
+    from routers.auth import reset_login_throttle
+    from security import APP_PASSCODE
+
+    reset_login_throttle()
+    r = TestClient(app).post("/api/auth/login", json={"passcode": APP_PASSCODE}, headers=headers)
+    assert r.status_code == 200
+    cookie_header = r.headers["set-cookie"].lower()
+    assert ("secure" in cookie_header) is secure
+    assert "httponly" in cookie_header and "samesite=lax" in cookie_header
+
+
+# ---------- OPEN-05: Splitwise import skips non-shekel rows instead of importing them as ILS ----------
+def test_splitwise_import_skips_foreign_currency_rows(api):
+    csv_text = (
+        "Date,Description,Category,Cost,Currency,Tamir,Mikush\n"
+        "2026-11-02,Groceries,Groceries,100.00,ILS,50.00,-50.00\n"
+        "2026-11-03,Hotel abroad,Travel,200.00,USD,100.00,-100.00\n"
+        "2026-11-04,Pizza,Dining out,60.00,,-30.00,30.00\n"
+    )
+    r = api.post("/api/ledger/import-splitwise", json={"csv_content": csv_text})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["imported_count"] == 2
+    assert body["skipped_foreign_currency"] == ["Hotel abroad (USD)"]
+    assert "non-shekel" in body["message"]
+    assert api.get("/api/ledger/summary").json()["net_balance"] == 20.0
+
+
+# ---------- OPEN-06: AI text longer than the Postgres columns is clipped, not a 500 ----------
+def test_brain_dump_clips_long_ai_text_to_column_sizes(api, monkeypatch):
+    import routers.receipts as receipts_router
+    from models.groceries import GroceryItem, GroceryPurchaseHistory
+    from models.ledger import LedgerTransaction
+
+    long = "א" * 400
+    monkeypatch.setattr(receipts_router, "parse_brain_dump_with_gemini", lambda **kw: {
+        "items_to_add": [{"name": long, "unit": "חבילה משפחתית גדולה במיוחד של שש יחידות", "category": "Produce"}],
+        "items_to_check_off": [{"name": long}],
+        "expenses_to_log": [{"description": long, "amount": 10, "category": "Date Night / Takeout and dinner and drinks and more", "paid_by": "Tamir"}],
+        "summary_message": "", "parser_mode": "gemini",
+    })
+    assert api.post("/api/brain-dump", json={"text": "x"}).status_code == 200
+    db = api.Session()
+    try:
+        g = db.query(GroceryItem).one()
+        assert len(g.name) <= 255 and len(g.unit) <= 30
+        tx = db.query(LedgerTransaction).one()
+        assert len(tx.description) <= 255 and len(tx.category) <= 50
+        assert all(len(h.item_name) <= 255 for h in db.query(GroceryPurchaseHistory).all())
+    finally:
+        db.close()
