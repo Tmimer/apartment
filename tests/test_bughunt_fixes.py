@@ -783,6 +783,7 @@ def test_api_error_message_helper_reads_string_and_validation_details():
         {"detail": "Too many wrong passcodes."},
         {"detail": [{"loc": ["body", "initial_interval_hours"], "msg": "Input should be less than or equal to 8760"}]},
         {"detail": [{"loc": ["body", "watered_at"], "msg": "Value error, Watering time can't be in the future."}]},
+        {"detail": [{"loc": ["body"], "msg": "Value error, Custom shares must add up to the total"}]},
         {},
         None,
     ]
@@ -792,6 +793,7 @@ def test_api_error_message_helper_reads_string_and_validation_details():
         "Too many wrong passcodes.",
         "initial interval hours: Input should be less than or equal to 8760",
         "watered at: Watering time can't be in the future.",
+        "Custom shares must add up to the total",
         "fallback",
         "fallback",
     ]

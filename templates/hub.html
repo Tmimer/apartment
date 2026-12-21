@@ -5348,7 +5348,7 @@
         return d.map(e => {
           const msg = String((e && e.msg) || e || '').replace(/^Value error, /, '');
           const field = e && Array.isArray(e.loc) ? e.loc[e.loc.length - 1] : '';
-          return field && typeof field === 'string' && !msg.includes(field) ? `${field.replace(/_/g, ' ')}: ${msg}` : msg;
+          return field && typeof field === 'string' && field !== 'body' && !msg.includes(field) ? `${field.replace(/_/g, ' ')}: ${msg}` : msg;
         }).join(' · ');
       }
       return fallback;
