@@ -134,6 +134,29 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
 
+def _clip_strings_to_column_length(mapper, connection, target):
+    """Trims str values to their String(N) size before INSERT/UPDATE.
+
+    SQLite ignores lengths but Postgres raises on an over-long value, which turned a long
+    typed name or AI-generated text into an HTTP 500. Text columns (no length) are untouched.
+    """
+    for column in mapper.columns:
+        length = getattr(column.type, "length", None)
+        if not length:
+            continue
+        try:
+            key = mapper.get_property_by_column(column).key
+        except Exception:
+            continue
+        value = getattr(target, key, None)
+        if isinstance(value, str) and len(value) > length:
+            setattr(target, key, value[:length])
+
+
+event.listen(Base, "before_insert", _clip_strings_to_column_length, propagate=True)
+event.listen(Base, "before_update", _clip_strings_to_column_length, propagate=True)
+
+
 def utc_now() -> datetime.datetime:
     """Returns current UTC time as a naive datetime matching DateTime DB columns."""
     return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)

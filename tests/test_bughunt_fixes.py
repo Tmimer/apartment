@@ -652,3 +652,32 @@ def test_hub_guards_settle_up_and_reports_delete_errors():
     html = open(os.path.join(ROOT_DIR, "templates", "hub.html"), encoding="utf-8").read()
     assert "if (isSubmittingSettleUp) return;" in html
     assert "Could not delete (HTTP ${res.status})" in html
+
+
+# ---------- OPEN-06: any over-long text is clipped to its column size before it reaches the database ----------
+def test_all_models_clip_long_strings_on_insert_and_update(api):
+    from models.dates import DateSpot
+    from models.ledger import LedgerTransaction
+
+    db = api.Session()
+    try:
+        tx = LedgerTransaction(description="d" * 400, category="c" * 80, paid_by="Tamir", total_amount=1.0,
+                               tamir_share=0.5, mikush_share=0.5, source_type="s" * 40)
+        db.add(tx)
+        db.commit()
+        db.refresh(tx)
+        assert (len(tx.description), len(tx.category), len(tx.source_type)) == (255, 50, 30)
+        tx.category = "x" * 70
+        db.commit()
+        db.refresh(tx)
+        assert len(tx.category) == 50
+
+        spot = DateSpot(name="n" * 300, location_area="a" * 200)
+        db.add(spot)
+        db.commit()
+        db.refresh(spot)
+        assert len(spot.location_area) == 150
+    finally:
+        db.query(DateSpot).delete()
+        db.commit()
+        db.close()
