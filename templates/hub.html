@@ -7631,11 +7631,14 @@
       }
     }
 
+    let isPushingMealToCart = false;
     async function submitMealToCart() {
+      if (isPushingMealToCart) return;  // a double tap would add every ingredient amount twice
       const mealId = document.getElementById('mtc-meal-id').value;
       const checkedBoxes = Array.from(document.querySelectorAll('.mtc-ing-chk:checked'));
       const ingredientIds = checkedBoxes.map(b => parseInt(b.value));
 
+      isPushingMealToCart = true;
       try {
         const res = await fetch(`/meals/api/meals/${mealId}/push-to-cart`, {
           method: 'POST',
@@ -7653,6 +7656,8 @@
         }
       } catch (err) {
         alert(err.message);
+      } finally {
+        isPushingMealToCart = false;
       }
     }
 

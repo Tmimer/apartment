@@ -724,3 +724,8 @@ def test_login_throttle_table_forgets_stale_clients():
         assert len(auth._login_failures) == 1
     finally:
         auth.reset_login_throttle()
+
+
+def test_hub_guards_meal_to_cart_against_double_tap():
+    html = open(os.path.join(ROOT_DIR, "templates", "hub.html"), encoding="utf-8").read()
+    assert "if (isPushingMealToCart) return;" in html
