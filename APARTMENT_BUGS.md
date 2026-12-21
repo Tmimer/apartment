@@ -172,3 +172,15 @@ In the desktop app's browser pane, `/sw.js` registration failed with "unknown er
 
 ## Privacy note (public repo)
 No API keys, tokens or database passwords were found anywhere in the git history (all 52 commits were scanned; every match was a placeholder or a test fixture). The public repo does include the household's first names (README, UI, prompts) and the Supabase project ref in `DEPLOYMENT.md`. Neither is a secret, but Tmimer may prefer to make the repo private if it doesn't need to be public.
+
+## Decisions made overnight
+- Worked only on the `bughunt` branch and pushed it; nothing was merged into `main`, because a push to `main` triggers a Render deploy.
+- OPEN-01 (default passcode / secret): did not make the app refuse to start without them, because that could take the live site down if one is missing on Render today. Left as a check for Tmimer.
+- BUG-05: an identical receipt commit within 10 minutes counts as a duplicate; after that it counts as a new receipt (see OPEN-04).
+- BUG-10: the default upload limit is 15 MB (`MAX_UPLOAD_MB`), about 10× the size of the hub's re-encoded receipt photos.
+
+## For Tmimer at 10:00
+1. **Merge `bughunt` into `main`?** This deploys to Render. Read this report first, or open a PR to review the diff.
+2. **Render → apartment-hub → Environment:** check that `APP_PASSCODE` (long, not the README default) and `SECRET_KEY` (random, 32+ characters) are both set (OPEN-01). If either was missing, set it. Setting or changing either one logs both phones out once.
+3. **After deploying, on both phones:** record one voice Brain Dump in Hebrew and check it is transcribed (OPEN-07), and check that the app still installs to the home screen (OPEN-09).
+4. **Optional:** make the GitHub repo private if it doesn't need to be public (privacy note above).
