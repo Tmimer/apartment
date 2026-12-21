@@ -31,6 +31,7 @@ All fixes are on the `bughunt` branch, one commit per fix, each with regression 
 | BUG-19 | P1 | Plants | One plant with a huge interval made the whole Plants tab fail with 500; future waterings accepted | Fixed `4c1d2a6` |
 | BUG-20 | P2 | UI | Validation errors showed "[object Object]" instead of the reason | Fixed `5dd9513` |
 | BUG-21 | P2 | API | Absurd integers (movie year 10^20, prep time) caused 500 instead of 422 | Fixed `ecb42d7` |
+| BUG-22 | P1 | Groceries | Receipts / Brain Dump crossed the wrong items off the list (sesame → garlic, steak → tea) | Fixed `2cfc150`, `f3803a1` |
 | OPEN-01 | P1 | Security | Built-in default passcode and secret key if Render env vars are missing | Open, check Render |
 | OPEN-02 | P2 | Security | Session cookie can't be revoked server-side (`Secure` flag now fixed in `f205791`) | Partly fixed |
 | OPEN-03 | P2 | Security | `/health/audit-logs` is public | Open (decision below) |
@@ -43,7 +44,7 @@ All fixes are on the `bughunt` branch, one commit per fix, each with regression 
 | OPEN-10 | P2 | Meals | Exporting the week to groceries twice adds the amounts again | Open (design choice) |
 | OPEN-11 | P2 | Plants | Watering reminders can arrive in the middle of the night | Open (suggestion) |
 
-Baseline before any change: 141 tests passed, 2 Playwright e2e tests skipped, pyflakes clean except unused imports, inline JS syntax OK. After the fixes: 281 passed, the same 2 skipped. New test files: `tests/test_bughunt_fixes.py` (regressions), `tests/test_money_logic.py` (split, balance and settle-up invariants, including a randomized history checked against an independent computation) and `tests/test_ai_failover_matrix.py` (every provider failure mode, with mocked HTTP). A sweep that sent empty, garbage and oversized bodies to every API route, with ids 1, 999999 and `abc`, found no HTTP 500s.
+Baseline before any change: 141 tests passed, 2 Playwright e2e tests skipped, pyflakes clean except unused imports, inline JS syntax OK. After the fixes: 293 passed, the same 2 skipped. New test files: `tests/test_bughunt_fixes.py` (regressions), `tests/test_money_logic.py` (split, balance and settle-up invariants, including a randomized history checked against an independent computation) and `tests/test_ai_failover_matrix.py` (every provider failure mode, with mocked HTTP). A sweep that sent empty, garbage and oversized bodies to every API route, with ids 1, 999999 and `abc`, found no HTTP 500s.
 
 ---
 
@@ -183,6 +184,16 @@ This parser runs when no AI key is set, or for typed text when every AI provider
 - **Repro:** a movie with `release_year: 10**20` → 500. On Postgres, anything above 2,147,483,647 would also fail.
 - **Fix:** release year 1870–2200, runtime 0–2000 minutes, prep time 0–10000 minutes.
 
+### BUG-22 (P1): The wrong items were crossed off the grocery list
+- **Where:** `services/gemini_service.py` `item_matches_grocery_name()` (used by receipt commits, Brain Dump check-offs and the Meal → Cart preview).
+- **Repro:** with garlic (שום), tea (תה) and Tea on the list:
+  - a receipt line "שומשום מלא" (sesame) crossed off garlic;
+  - "Steak" crossed off "Tea";
+  - "שוקולד חלב" (milk chocolate) crossed off tea, because the milk alias "חלב יוטבתה" contains the letters "תה".
+
+  The crossed-off item then looked bought and could be forgotten in the shop. In Meal → Cart, sesame showed as "already on the list" when garlic was, so it was never added.
+- **Fix:** names now match by whole words, and two names the Hebrew dictionary knows as different products never match, unless one is a variant of the other ("עגבניות שרי" still crosses off "עגבניות"). Still imperfect: an English line like "Rice crackers" can cross off "Rice". It's tested with 10 Hebrew/English cases plus endpoint tests.
+
 ---
 
 ## Open (not fixed here)
@@ -235,8 +246,10 @@ No API keys, tokens or database passwords were found anywhere in the git history
 - Phone UX check at 375×812: no page-level horizontal overflow on any tab; every text field is at least 16px (no iOS zoom on focus); the balance refreshes right after a receipt commit. Left as is: the viewport disables pinch-zoom (`user-scalable=no`), which is a deliberate app-like design choice but makes small text harder to read; a few buttons are 24–29px tall.
 
 ## For Tmimer at 10:00
-1. **Merge `bughunt` into `main`?** This deploys to Render. Read this report first, or open a PR to review the diff.
+1. **Merge `bughunt` into `main`?** (41 commits; all 293 tests pass.) This deploys to Render. Read this report first, or open a PR to review the diff.
 2. **Render → apartment-hub → Environment:** check that `APP_PASSCODE` (long, not the README default) and `SECRET_KEY` (random, 32+ characters) are both set (OPEN-01). If either was missing, set it. Setting or changing either one logs both phones out once.
 3. **After deploying, on both phones:** record one voice Brain Dump in Hebrew and check it is transcribed (OPEN-07), and check that the app still installs to the home screen (OPEN-09).
 4. **Optional:** make the GitHub repo private if it doesn't need to be public (privacy note above).
+   - **No key needs rotating:** I scanned the full git history and no API key, token or database password was ever committed.
+   - **Heads-up:** your local `.env` points at the production database. `pytest` is now safe (the new `conftest.py`), but `python plants_app.py` and the `scripts/` still use production unless you set `DATABASE_URL` first.
 5. **Two small design calls (no rush):** should re-exporting the week replace the planned amounts instead of adding them (OPEN-10)? And should plant reminders stay quiet at night, say 22:00–08:00 (OPEN-11)? Either is a quick change once you decide.
