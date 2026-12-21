@@ -380,6 +380,59 @@ def _lookup_seed_entry(name: str) -> Optional[dict]:
     return None
 
 
+_WORD_RE = re.compile(r"[\w%]+", re.UNICODE)
+
+
+def _contains_word_run(haystack: str, needle: str) -> bool:
+    """True when needle's words appear as consecutive whole words in haystack ('milk' in 'milk 3%', not 'tea' in 'steak')."""
+    h = _WORD_RE.findall(haystack or "")
+    n = _WORD_RE.findall(needle or "")
+    if not h or not n or len(n) > len(h):
+        return False
+    return any(h[i:i + len(n)] == n for i in range(len(h) - len(n) + 1))
+
+
+def _stem_words(text: str) -> str:
+    """Rough singular form per word ('tomatoes' -> 'tomato', 'עגבניות'/'עגבניה' -> 'עגבני') for variant checks."""
+    out = []
+    for w in _WORD_RE.findall(normalize_item_key(text)):
+        for suffix in ("es", "s", "ות", "ים", "ה"):
+            if len(w) > len(suffix) + 2 and w.endswith(suffix):
+                w = w[: -len(suffix)]
+                break
+        out.append(w)
+    return " ".join(out)
+
+
+def item_matches_grocery_name(item_names: List[str], grocery_name: str) -> bool:
+    """Decides whether a bought/received item is the grocery-list entry `grocery_name`.
+
+    Two names that the seed dictionary knows as different products (e.g. sesame vs garlic,
+    chocolate vs milk) never match; otherwise shared bilingual aliases or a whole-word overlap do.
+    """
+    names = [n for n in item_names if n and n.strip()]
+    if not names or not (grocery_name or "").strip():
+        return False
+    grocery_seed = _lookup_seed_entry(grocery_name)
+    item_seed = next((e for e in (_lookup_seed_entry(n) for n in names) if e), None)
+    if grocery_seed and item_seed and grocery_seed["en"] != item_seed["en"]:
+        # Different dictionary products only match when one is a variant of the other
+        # ("cherry tomatoes" buys the listed "tomatoes"); sesame never buys garlic.
+        ge, ie = _stem_words(grocery_seed["en"]), _stem_words(item_seed["en"])
+        gh, ih = _stem_words(grocery_seed["he"]), _stem_words(item_seed["he"])
+        if not (_contains_word_run(ie, ge) or _contains_word_run(ih, gh) or _contains_word_run(ge, ie) or _contains_word_run(gh, ih)):
+            return False
+    grocery_groups = _canonical_alias_groups(grocery_name)
+    grocery_norm = normalize_item_key(grocery_name)
+    for n in names:
+        if _canonical_alias_groups(n) & grocery_groups:
+            return True
+        n_norm = normalize_item_key(n)
+        if n_norm and grocery_norm and (_contains_word_run(n_norm, grocery_norm) or _contains_word_run(grocery_norm, n_norm)):
+            return True
+    return False
+
+
 def _canonical_alias_groups(name: str) -> set:
     norm = normalize_item_key(name)
     stripped_str = _clean_receipt_str(name)
@@ -392,7 +445,9 @@ def _canonical_alias_groups(name: str) -> set:
 
     for alias_set, canonical in BILINGUAL_ALIASES:
         for al in alias_set:
-            if norm == al or stripped == al or (len(al) >= 3 and (al in norm or (norm and norm in al))):
+            # Whole-word match only: raw substrings made "תה" (tea) part of "חלב יוטבתה" (milk)
+            # and "שום" (garlic) part of "שומשום" (sesame).
+            if norm == al or stripped == al or (len(al) >= 3 and (_contains_word_run(norm, al) or _contains_word_run(al, norm))):
                 groups.add(canonical)
                 groups.update(alias_set)
                 break
@@ -544,15 +599,8 @@ def _is_deposit_line(item_dict: dict) -> bool:
 def _match_active_grocery_item(item_name: str, norm_name: str, active_grocery_items: List[dict]) -> Optional[dict]:
     if not active_grocery_items:
         return None
-    item_groups = _canonical_alias_groups(item_name)
-    item_groups.add(norm_name)
-
     for g in active_grocery_items:
-        g_groups = _canonical_alias_groups(g.get("name", ""))
-        if item_groups & g_groups:
-            return g
-        g_norm = normalize_item_key(g.get("name", ""))
-        if g_norm and norm_name and (g_norm in norm_name or norm_name in g_norm):
+        if item_matches_grocery_name([item_name, norm_name], g.get("name", "")):
             return g
     return None
 

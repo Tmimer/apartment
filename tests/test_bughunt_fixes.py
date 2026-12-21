@@ -815,3 +815,57 @@ def test_movie_with_normal_numbers_is_accepted(api):
 
 def test_meal_prep_time_out_of_range_is_rejected(api):
     assert api.post("/meals/api/meals", json={"title": "Soup", "prep_time_min": 10**12}).status_code == 422
+
+
+# ---------- BUG-22: receipts / Brain Dump crossed the wrong items off the grocery list ----------
+_LIST = [{"id": 1, "name": "שום"}, {"id": 2, "name": "תה"}, {"id": 3, "name": "חלב"}, {"id": 4, "name": "Tea"},
+         {"id": 5, "name": "עגבניות"}, {"id": 6, "name": "eggs"}, {"id": 7, "name": "מים"}]
+
+
+@pytest.mark.parametrize("bought,expected", [
+    ("שומשום מלא", None),          # sesame is not garlic
+    ("שוקולד חלב", None),          # milk chocolate is not milk (and not tea)
+    ("Steak", None),               # 'tea' is inside 'steak'
+    ("חלב תנובה 3% 1 ליטר", "חלב"),
+    ("עגבניות שרי", "עגבניות"),     # a variant still crosses off the listed product
+    ("Cherry tomatoes", "עגבניות"),
+    ("ביצים L 12", "eggs"),
+    ("תה ירוק ויסוצקי", "תה"),
+    ("מים מינרלים 1.5 ליטר", "מים"),
+])
+def test_receipt_item_to_grocery_matching(bought, expected):
+    from services.gemini_service import _match_active_grocery_item, normalize_item_key
+
+    match = _match_active_grocery_item(bought, normalize_item_key(bought), _LIST)
+    assert (match["name"] if match else None) == expected
+
+
+def test_committing_sesame_receipt_keeps_garlic_on_the_list(api):
+    from models.groceries import GroceryItem
+
+    api.post("/groceries/api/items", json={"name": "שום"})
+    r = api.post("/api/receipts/commit", json={"merchant_name": "Shop", "paid_by": "Tamir",
+                                               "items": [{"raw_name": "שומשום מלא", "gross_price": 12.0, "net_price": 12.0}]})
+    assert r.status_code == 200 and r.json()["auto_checked_items"] == []
+    db = api.Session()
+    try:
+        assert db.query(GroceryItem).filter(GroceryItem.name == "שום").one().is_checked is False
+    finally:
+        db.close()
+
+
+def test_brain_dump_bought_steak_does_not_check_off_tea(api, monkeypatch):
+    import routers.receipts as receipts_router
+    from models.groceries import GroceryItem
+
+    api.post("/groceries/api/items", json={"name": "Tea"})
+    monkeypatch.setattr(receipts_router, "parse_brain_dump_with_gemini", lambda **kw: {
+        "items_to_add": [], "expenses_to_log": [], "summary_message": "", "parser_mode": "gemini",
+        "items_to_check_off": [{"name": "Steak"}],
+    })
+    assert api.post("/api/brain-dump", json={"text": "bought steak"}).status_code == 200
+    db = api.Session()
+    try:
+        assert db.query(GroceryItem).filter(GroceryItem.name == "Tea").one().is_checked is False
+    finally:
+        db.close()

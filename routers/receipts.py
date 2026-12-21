@@ -34,6 +34,7 @@ from services.gemini_service import (
     parse_brain_dump_locally,
     normalize_media_mime,
     _canonical_alias_groups,
+    item_matches_grocery_name,
 )
 
 receipts_router = APIRouter(tags=["receipts"])
@@ -739,14 +740,8 @@ def _match_grocery_row_for_checkoff(name: str, matched_id: Optional[int], active
         for row in active_rows:
             if row.id == matched_id:
                 return row
-    target_groups = _canonical_alias_groups(name)
-    norm = normalize_item_key(name)
     for row in active_rows:
-        r_groups = _canonical_alias_groups(row.name)
-        if target_groups & r_groups:
-            return row
-        r_norm = normalize_item_key(row.name)
-        if r_norm and norm and (r_norm in norm or norm in r_norm):
+        if item_matches_grocery_name([name], row.name):
             return row
     return None
 
