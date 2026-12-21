@@ -31,7 +31,7 @@ All fixes are on the `bughunt` branch, one commit per fix, each with regression 
 | OPEN-03 | P2 | Security | `/health/audit-logs` is public | Open (decision below) |
 | OPEN-04 | P2 | Receipts | Scanning the same receipt again later (not a double tap) is not detected | Fixed as a warning, `2478fca` |
 | OPEN-05 | P2 | Ledger | Splitwise CSV import ignores the Currency column | Fixed `c058255` |
-| OPEN-06 | P2 | DB | Postgres column lengths (unit 30, category 50) can overflow from AI text | Fixed for AI text `3675c3a`; manual forms unverified |
+| OPEN-06 | P2 | DB | Postgres column lengths (unit 30, category 50) can overflow from AI or typed text | Fixed `3675c3a`, `4e12c1e` (all models) |
 | OPEN-07 | P2 | Voice | Gemini acceptance of `audio/webm` / `audio/mp4` from phones | Unverified |
 | OPEN-08 | P2 | Tests | Playwright e2e tests skip: Chromium not installed locally | Open |
 | OPEN-09 | P2 | PWA | Service worker failed to register in the test browser pane | Unverified |
@@ -171,7 +171,7 @@ BUG-05 already stops double taps and retries within 10 minutes. For a re-scan da
 Rows whose Currency is not ILS/NIS are now skipped, and listed by name in the import message so they can be added by hand in shekels. Before, a USD row was imported as the same number of shekels.
 
 ### OPEN-06 (P2): Postgres string lengths (fixed for AI text, `3675c3a`)
-AI-provided names, units, categories, descriptions and merchant names are now clipped to their column sizes in the Brain Dump, receipt commit and purchase-history paths. Still unverified: manual forms in other tabs (plants, meals, dates) don't limit text length, so typing more than 255 characters there might give a 500 on Postgres instead of a clear error. SQLite doesn't enforce lengths, so this couldn't be reproduced locally.
+AI-provided names, units, categories, descriptions and merchant names are now clipped to their column sizes in the Brain Dump, receipt commit and purchase-history paths. A follow-up (`4e12c1e`) adds one database hook that clips every over-long string to its column size before any insert or update, for all models, so long text typed in any tab can't hit Postgres's length check either. Not tested against a real Postgres; SQLite was used, with a test that checks the clipping on insert and update.
 
 ### OPEN-07 (P2, unverified): Phone audio formats with Gemini
 Android Chrome records `audio/webm` (Opus) and iOS records `audio/mp4`. I'm not sure Gemini accepts WebM audio: its documented audio list may not include it. The app falls back to Groq Whisper, which accepts both, but only if `GROQ_API_KEY` is set. **Action:** record one voice Brain Dump on each phone and check the banner says it was transcribed.
