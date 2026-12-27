@@ -17,6 +17,7 @@ from models.groceries import GroceryItem, GROCERY_CATEGORIES
 from models.ledger import LearnedItemRule, ReceiptScan, LedgerTransaction
 from routers.groceries import record_purchase_event
 from routers.ledger import compute_ledger_balance
+from routers.plants import to_local_time
 from security import require_auth_api, get_active_profile
 from services.gemini_service import (
     GeminiAPIKeyMissingError,
@@ -237,7 +238,7 @@ def _receipt_review_warnings(items: List[dict], totals: dict, printed_total, cur
     if db is not None:
         earlier = _previously_committed_scan(db, items, float(totals.get("total_amount") or 0.0))
         if earlier is not None:
-            when = earlier.created_at.strftime("%d/%m/%Y") if earlier.created_at else "earlier"
+            when = to_local_time(earlier.created_at).strftime("%d/%m/%Y") if earlier.created_at else "earlier"
             warnings.append(
                 f"This looks like a receipt already added on {when} ({earlier.merchant_name}, ₪{float(earlier.total_amount):.2f}). "
                 "Don't commit it again unless it really is a second purchase."

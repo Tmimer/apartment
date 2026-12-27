@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db, utc_now
 from models.ledger import LedgerTransaction, LedgerSettlement, LearnedItemRule, ReceiptScan
+from routers.plants import normalize_utc, to_local_time
 from security import require_auth_api, get_active_profile
 
 ledger_router = APIRouter(prefix="/api/ledger", tags=["ledger"])
@@ -286,6 +287,17 @@ def _classify_tx_into_buckets(tx: LedgerTransaction, scan: Optional[ReceiptScan]
     return buckets
 
 
+def _calendar_date(tx: LedgerTransaction) -> datetime.datetime:
+    """The day a transaction belongs to on the apartment's calendar.
+
+    Rows are stored in UTC, so an expense logged at 00:30 on 1 January in Israel is saved as
+    31 December 22:30 and was counted in the wrong month (and year). Splitwise rows hold a plain
+    calendar date without a time, so they are used as they are.
+    """
+    dt = tx.transaction_date or tx.created_at or utc_now()
+    return dt if tx.source_type == "splitwise_csv" else to_local_time(dt)
+
+
 def compute_ledger_breakdown(
     db: Session,
     month: Optional[str] = None,
@@ -322,7 +334,7 @@ def compute_ledger_breakdown(
     filtered_count = 0
 
     for tx in spending_rows:
-        dt = tx.transaction_date or tx.created_at or utc_now()
+        dt = _calendar_date(tx)
         month_key = dt.strftime("%Y-%m")
         tx_buckets = _classify_tx_into_buckets(tx, scan_map.get(tx.receipt_scan_id))
 
@@ -446,8 +458,7 @@ def export_ledger_csv(
         "Source", "Status",
     ])
     for tx in rows:
-        dt = tx.transaction_date or tx.created_at
-        dt_str = dt.strftime("%Y-%m-%d") if dt else ""
+        dt_str = _calendar_date(tx).strftime("%Y-%m-%d") if (tx.transaction_date or tx.created_at) else ""
         if month and month != "all" and not dt_str.startswith(month):
             continue
         writer.writerow([
@@ -484,7 +495,7 @@ def create_ledger_transaction(
     tx_date = utc_now()
     if payload.transaction_date:
         try:
-            tx_date = datetime.datetime.fromisoformat(payload.transaction_date.replace("Z", "+00:00")).replace(tzinfo=None)
+            tx_date = normalize_utc(datetime.datetime.fromisoformat(payload.transaction_date.replace("Z", "+00:00")))
         except Exception:
             pass
 

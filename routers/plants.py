@@ -452,6 +452,11 @@ def _resolve_reminder_timezone() -> tuple[datetime.tzinfo, str]:
             return datetime.timezone(datetime.timedelta(hours=2)), "UTC+02:00"
 
 
+def to_local_time(dt: datetime.datetime) -> datetime.datetime:
+    """Stored (UTC) time on the apartment's clock, for anything shown or grouped by calendar day or month."""
+    return normalize_utc(dt).replace(tzinfo=datetime.timezone.utc).astimezone(_resolve_reminder_timezone()[0])
+
+
 def _parse_hhmm(raw: Optional[str], default_minutes: int) -> Optional[int]:
     """Parses 'HH:MM' or bare hour 'HH' into minutes since midnight. Returns None when explicitly disabled."""
     if raw is None:
@@ -784,7 +789,7 @@ def get_plant_details(plant_id: int, db: Session = Depends(get_db)):
     chart_points = [
         {
             "id": log.id,
-            "watered_at": normalize_utc(log.watered_at).strftime("%b %d"),
+            "watered_at": to_local_time(log.watered_at).strftime("%b %d"),
             "effective_hours": log.effective_interval_hours,
             "effective_days": round(log.effective_interval_hours / 24.0, 1) if log.effective_interval_hours else 0,
             "soil_state": log.soil_state
