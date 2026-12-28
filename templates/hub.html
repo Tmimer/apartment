@@ -5471,6 +5471,19 @@
       el.value = day && day <= el.max ? day : el.max;
     }
 
+    // The chosen day (empty = today), or null after telling what is wrong. A half-typed date reads as empty, and one
+    // typed with a two-digit year is in the year 26: both would be saved on a wrong day without anyone noticing.
+    function readDayField(id) {
+      const el = document.getElementById(id);
+      const yearAgo = new Date();
+      yearAgo.setDate(yearAgo.getDate() - 366);
+      const wrong = el.validity.badInput || (el.value && (el.value > localToday() || el.value < yearAgo.toLocaleDateString('en-CA')));
+      if (!wrong) return el.value || localToday();
+      alert('Please check the date: day, month and a full year, from the last 12 months.');
+      el.focus();
+      return null;
+    }
+
     function escapeHtml(str) {
       if (!str) return '';
       return String(str)
@@ -8553,6 +8566,8 @@
     let isCommittingReceipt = false;
     async function commitReviewedReceipt() {
       if (!currentReceiptReview || isCommittingReceipt) return;
+      const day = readDayField('receipt-date');
+      if (!day) return;
       const paidBy = document.getElementById('receipt-paid-by').value || 'Tamir';
       const commitBtn = document.getElementById('btn-commit-receipt');
       isCommittingReceipt = true;
@@ -8567,7 +8582,7 @@
             receipt_type: currentReceiptReview.receipt_type,
             paid_by: paidBy,
             items: currentReceiptReview.items,
-            purchase_date: document.getElementById('receipt-date').value || null,
+            purchase_date: day,
             auto_cross_off_groceries: true,
             save_flipped_rules: true
           })
@@ -8796,16 +8811,13 @@
       const category = document.getElementById('tx-input-category').value;
       const paidBy = document.getElementById('tx-input-paid-by').value;
       const splitRule = document.getElementById('tx-input-split').value;
-      const day = document.getElementById('tx-input-date').value;
 
       if (!desc || !amount || amount <= 0) {
         alert('Please enter a description and positive amount.');
         return;
       }
-      if (day > localToday()) {
-        alert('The date is in the future.');
-        return;
-      }
+      const day = readDayField('tx-input-date');
+      if (!day) return;
 
       isSubmittingLedgerExpense = true;
       try {
@@ -8818,8 +8830,7 @@
             paid_by: paidBy,
             total_amount: amount,
             split_rule: splitRule,
-            // Noon, so the day and the month stay the same in any time zone. Today keeps the exact time.
-            transaction_date: day && day !== localToday() ? new Date(`${day}T12:00:00`).toISOString() : null,
+            transaction_date: day,
             source_type: ['Rent', 'Arnona', 'Electricity', 'Water', 'Internet', 'Gas / Vaad Bayit'].includes(category) ? 'recurring_bill' : 'manual'
           })
         });

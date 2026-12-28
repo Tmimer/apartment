@@ -17,7 +17,7 @@ from models.groceries import GroceryItem, GROCERY_CATEGORIES
 from models.ledger import LearnedItemRule, ReceiptScan, LedgerTransaction
 from routers.groceries import record_purchase_event
 from routers.ledger import compute_ledger_balance
-from routers.plants import local_noon, to_local_time
+from routers.plants import moment_bought, to_local_time
 from security import require_auth_api, get_active_profile
 from services.gemini_service import (
     GeminiAPIKeyMissingError,
@@ -78,16 +78,23 @@ SCANNED_DATE_LOOKBACK_DAYS = 60
 PICKED_DATE_LOOKBACK_DAYS = 366
 
 
-def _recent_day(raw: Optional[str], lookback_days: int) -> Optional[datetime.date]:
-    """The day in `raw` if it is today or within the lookback on the apartment's calendar, else None."""
-    day = read_receipt_date(raw)
-    today = to_local_time(utc_now()).date()
-    return day if day and 0 <= (today - day).days <= lookback_days else None
+def _days_ago(day: datetime.date) -> int:
+    return (to_local_time(utc_now()).date() - day).days
 
 
 def _offered_date(parsed: dict) -> Optional[str]:
-    day = _recent_day(parsed.get("receipt_date"), SCANNED_DATE_LOOKBACK_DAYS)
-    return day.isoformat() if day else None
+    day = read_receipt_date(parsed.get("receipt_date"))
+    return day.isoformat() if day and 0 <= _days_ago(day) <= SCANNED_DATE_LOOKBACK_DAYS else None
+
+
+def _picked_moment(raw: Optional[str], now: datetime.datetime) -> datetime.datetime:
+    """When the purchase counts. A date that cannot be right is refused: saved as today, nobody would notice."""
+    if not raw:
+        return now
+    day = read_receipt_date(raw)
+    if not day or not -1 <= _days_ago(day) <= PICKED_DATE_LOOKBACK_DAYS:
+        raise HTTPException(status_code=422, detail="The purchase date has to be a full date from the last year.")
+    return moment_bought(day, now)
 
 
 def _load_learned_rules_map(db: Session) -> dict:
@@ -616,9 +623,7 @@ def commit_reviewed_receipt(
 def _commit_reviewed_receipt_locked(payload: ReceiptCommitPayload, request: Request, db: Session) -> dict:
     active_user = get_active_profile(request)
     now = utc_now()
-    # The month it counts in is the month it was bought. Bought today keeps the exact time, for the order of the list.
-    bought_on = _recent_day(payload.purchase_date, PICKED_DATE_LOOKBACK_DAYS)
-    bought_at = local_noon(bought_on) if bought_on and bought_on != to_local_time(now).date() else now
+    bought_at = _picked_moment(payload.purchase_date, now)  # the month it counts in is the month it was bought
 
     # Load existing learned rules so non-flipped items respect rules, while user-flipped items override
     learned_rules_map = _load_learned_rules_map(db)
@@ -706,7 +711,7 @@ def _commit_reviewed_receipt_locked(payload: ReceiptCommitPayload, request: Requ
                 unit=it.get("unit"),
                 source="receipt_scan",
                 purchased_by=payload.paid_by,
-                purchased_at=now,
+                purchased_at=bought_at,
             )
 
     scan = ReceiptScan(

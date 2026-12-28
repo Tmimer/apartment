@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db, utc_now
 from models.ledger import LedgerTransaction, LedgerSettlement, LearnedItemRule, ReceiptScan
-from routers.plants import normalize_utc, to_local_time
+from routers.plants import moment_bought, normalize_utc, to_local_time
 from security import require_auth_api, get_active_profile
 
 ledger_router = APIRouter(prefix="/api/ledger", tags=["ledger"])
@@ -494,10 +494,16 @@ def create_ledger_transaction(
 
     tx_date = utc_now()
     if payload.transaction_date:
+        raw = payload.transaction_date.strip()
         try:
-            tx_date = normalize_utc(datetime.datetime.fromisoformat(payload.transaction_date.replace("Z", "+00:00")))
+            if len(raw) == 10:  # a day without a time, from the date field
+                tx_date = moment_bought(datetime.date.fromisoformat(raw), tx_date)
+            else:
+                tx_date = normalize_utc(datetime.datetime.fromisoformat(raw.replace("Z", "+00:00")))
         except Exception:
             pass
+        if tx_date.year < 2000:  # "27/12/26" typed on a keyboard is the year 26
+            raise HTTPException(status_code=422, detail="The date needs a full year, such as 2026.")
 
     tx = LedgerTransaction(
         description=payload.description.strip(),

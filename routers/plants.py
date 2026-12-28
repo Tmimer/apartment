@@ -463,6 +463,13 @@ def local_noon(day: datetime.date) -> datetime.datetime:
     return normalize_utc(noon)
 
 
+def moment_bought(day: datetime.date, now: datetime.datetime) -> datetime.datetime:
+    """When something bought on `day` is counted. Today keeps the exact time, for the order of the list; so does
+    tomorrow, which is a phone in a time zone further east."""
+    today = to_local_time(now).date()
+    return now if day in (today, today + datetime.timedelta(days=1)) else local_noon(day)
+
+
 def _parse_hhmm(raw: Optional[str], default_minutes: int) -> Optional[int]:
     """Parses 'HH:MM' or bare hour 'HH' into minutes since midnight. Returns None when explicitly disabled."""
     if raw is None:

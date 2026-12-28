@@ -15,6 +15,7 @@ from sqlalchemy.orm import sessionmaker
 import database
 import plants_app
 import security
+from models.groceries import GroceryPurchaseHistory
 from test_e2e_hub import live_hub_server  # noqa: F401  (fixture for the browser test)
 
 
@@ -104,7 +105,8 @@ def test_month_end_in_summer_time_and_on_29_february(api, clock):
     assert _month_totals(api) == {"2026-07": 100.0, "2026-08": 100.0, "2028-02": 100.0, "2028-03": 100.0}
 
 
-def test_expense_date_sent_with_an_offset_keeps_its_moment(api):
+def test_expense_date_sent_with_an_offset_keeps_its_moment(api, clock):
+    clock(2027, 1, 2, 9, 0)
     _log_expense(api, "late", transaction_date="2026-12-31T23:30:00+02:00")
     _log_expense(api, "early", transaction_date="2026-12-31T22:30:00Z")
     _log_expense(api, "day only", transaction_date="2026-12-31")
@@ -153,11 +155,47 @@ def test_receipt_from_december_added_in_january_counts_in_december(api, clock):
     assert summary["net_balance"] == 150.0
 
 
-@pytest.mark.parametrize("wrong", ["2027-01-03", "2025-12-31", "2027-02-29", "yesterday", "", None])
-def test_impossible_purchase_dates_mean_now(api, clock, wrong):
+@pytest.mark.parametrize("day", ["2027-01-03", "", None])
+def test_no_date_or_tomorrow_on_a_phone_further_east_means_now(api, clock, day):
     clock(2027, 1, 2, 9, 0)
-    _commit(api, "odd", purchase_date=wrong)
-    assert _exported(api, "all") == {"🧾 odd": "2027-01-02"}
+    _commit(api, "now", purchase_date=day)
+    _log_expense(api, "expense", transaction_date=day)
+    assert _exported(api, "all") == {"🧾 now": "2027-01-02", "expense": "2027-01-02"}
+
+
+@pytest.mark.parametrize("wrong", ["2027-01-04", "2025-12-31", "0026-12-27", "2027-02-29", "yesterday"])
+def test_impossible_purchase_dates_are_refused_and_nothing_is_saved(api, clock, wrong):
+    clock(2027, 1, 2, 9, 0)
+    r = api.post("/api/receipts/commit", json={
+        "merchant_name": "odd", "paid_by": "Tamir", "purchase_date": wrong,
+        "items": [{"name": "Milk", "net_price": 100, "split_rule": "SHARED_50_50"}],
+    })
+    assert r.status_code == 422, r.text
+    assert _exported(api, "all") == {}
+
+
+def test_expense_in_the_year_26_is_refused(api):
+    r = api.post("/api/ledger/transactions", json={
+        "description": "typed 27/12/26", "category": "Rent", "paid_by": "Tamir", "total_amount": 100,
+        "split_rule": "SHARED_50_50", "transaction_date": "0026-12-27",
+    })
+    assert r.status_code == 422, r.text
+    assert _exported(api, "all") == {}
+
+
+def test_both_forms_agree_on_the_day_on_a_phone_abroad(api, clock):
+    clock(2027, 1, 1, 1, 0)  # 20:00 on 31 December in New York, 03:00 on 1 January in Israel
+    _commit(api, "receipt", purchase_date="2026-12-31")
+    _log_expense(api, "expense", transaction_date="2026-12-31")
+    assert _exported(api, "all") == {"🧾 receipt": "2026-12-31", "expense": "2026-12-31"}
+
+
+def test_the_running_low_history_gets_the_purchase_day(api, clock):
+    clock(2027, 1, 20, 9, 0)
+    _commit(api, "late", purchase_date="2026-12-31")
+    db = next(plants_app.app.dependency_overrides[database.get_db]())
+    assert [row.purchased_at.date().isoformat() for row in db.query(GroceryPurchaseHistory).all()] == ["2026-12-31"]
+    db.close()
 
 
 def test_new_year_night_offers_the_local_day(api, clock):
@@ -169,6 +207,9 @@ def test_new_year_night_offers_the_local_day(api, clock):
 
 @pytest.mark.parametrize("line, offered", [
     ("תאריך: 31/12/2026", "2026-12-31"), ("31.12.26 18:45", "2026-12-31"), ("18:45 31/12/26", "2026-12-31"), ("Date 2026-12-31", "2026-12-31"),
+    ("תאריך הדפסה: 31/12/2026", "2026-12-31"), ("שעה: 18:45 תאריך: 31/12/2026", "2026-12-31"), ("בתאריך 31/12/2026", "2026-12-31"),
+    ("\u200f31/12/2026", "2026-12-31"), ("תאריך עסקה: 31/12/26 18:45", "2026-12-31"), ("31/12/2026, 18:45", "2026-12-31"),
+    ("31/12/2026 18:45 קופה 3", "2026-12-31"),
     ("תאריך: 31/12/2025", None), ("תאריך: 03/01/2027", None),
 ])
 def test_date_line_in_pasted_text_is_the_date_and_not_an_item(api, clock, line, offered):
@@ -179,8 +220,8 @@ def test_date_line_in_pasted_text_is_the_date_and_not_an_item(api, clock, line, 
 
 
 def test_an_item_that_only_looks_a_bit_like_a_date_stays_an_item(api):
-    parsed = api.post("/api/receipts/parse", json={"receipt_text": "Corner Shop\nMilk 3% 7.50\nBeer 12/6 24.90\n45.13.26 9.90"}).json()
-    assert parsed["totals"]["total_amount"] == 42.3
+    parsed = api.post("/api/receipts/parse", json={"receipt_text": "Corner Shop\nMilk 3% 7.50\nBeer 12/6 24.90\n45.13.26 9.90\n1.5.10 9.90\nקבלה 31/12/26 45.90\nDate syrup 12.00"}).json()
+    assert parsed["totals"]["total_amount"] == 110.1
     assert parsed["receipt_date"] is None
 
 
@@ -270,6 +311,17 @@ def test_hub_date_fields(live_hub_server):  # noqa: F811
         assert page.evaluate("Math.max(...[...document.querySelectorAll('#ledger-expense-modal .form-control')].map(e => e.getBoundingClientRect().right))") <= 390
         page.fill("#tx-input-desc", "Cash, long ago")
         page.fill("#tx-input-amount", "31")
+        # Typed on a keyboard: a two-digit year is the year 26, and a date without its year is no date at all
+        told = []
+        page.on("dialog", lambda d: (told.append(d.message), d.accept()))
+        page.fill("#tx-input-date", "0026-12-27")
+        page.evaluate("submitLedgerExpense()")
+        page.fill("#tx-input-date", "")
+        page.focus("#tx-input-date")
+        page.keyboard.type("1227")
+        page.evaluate("submitLedgerExpense()")
+        assert len(told) == 2 and all("full year" in t for t in told), told
+        expect(page.locator("#ledger-expense-modal")).to_be_visible()
         page.fill("#tx-input-date", earlier.isoformat())
         page.evaluate("submitLedgerExpense()")
         expect(page.locator("#ledger-expense-modal")).not_to_be_visible()

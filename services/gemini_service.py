@@ -964,11 +964,26 @@ _EXPENSE_CATEGORY_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
-_DATE_LINE_RE = re.compile(
-    r"^(?:\d{1,2}:\d{2}(?::\d{2})?\s+)?(?:תאריך|date)?\s*:?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2}))"
-    r"(?:\s+(?:שעה|time)?\s*:?\s*\d{1,2}:\d{2}(?::\d{2})?)?$",
+_DATE_RE = re.compile(r"(?<![\d./-])(\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2}))(?![\d/-]|\.\d)")
+# What may stand next to the date on its line: a time, and these words. Anything else, a price above all, makes it an item.
+_DATE_LINE_EXTRAS_RE = re.compile(
+    r"\d{1,2}:\d{2}(?::\d{2})?"
+    r"|(?:קופה|קופאית|קופאי|סניף|עמדה|מסוף|pos|register|cashier|branch)\s*(?:מס['׳]?|#|no\.?)?\s*:?\s*\d*"
+    r"|ב?תאריך|ה?דפסה|ה?עסקה|ה?קני+ה|ה?רכישה|ה?חשבונית|ה?קבלה|ב?שעה|date|time|printed|purchase|transaction"
+    r"|[\s:,;|()–—-]+",
     re.IGNORECASE,
 )
+_DIRECTION_MARKS_RE = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def _date_line(line: str) -> Optional[datetime.date]:
+    """The date, if the line says when the receipt was printed and nothing else."""
+    text = _DIRECTION_MARKS_RE.sub("", line)
+    m = _DATE_RE.search(text)
+    day = read_receipt_date(m.group(1)) if m else None
+    if not day or _DATE_LINE_EXTRAS_RE.sub("", text[:m.start()] + " " + text[m.end():]):
+        return None
+    return day
 
 
 def read_receipt_date(raw: Optional[str]) -> Optional[datetime.date]:
@@ -1014,9 +1029,9 @@ def parse_receipt_text_locally(
             continue
 
         # The date line is not an item: "תאריך: 01/01/2027" used to be read as something that costs 2027 shekels
-        m_date = _DATE_LINE_RE.match(line)
-        if m_date and read_receipt_date(m_date.group(1)):
-            receipt_date = receipt_date or read_receipt_date(m_date.group(1)).isoformat()
+        printed_on = _date_line(line)
+        if printed_on:
+            receipt_date = receipt_date or printed_on.isoformat()
             continue
 
         norm_line = normalize_item_key(line)
