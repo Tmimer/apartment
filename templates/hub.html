@@ -8952,7 +8952,10 @@
         if (!res.ok) throw new Error(apiErrorMessage(data, 'CSV import failed'));
         closeModal('splitwise-import-modal');
         fileInput.value = '';
-        showToast(data.message || 'Imported Splitwise CSV!');
+        // Skipped rows have to be added by hand, so that message waits to be read
+        const skipped = [...(data.skipped_unreadable_date || []), ...(data.skipped_foreign_currency || [])];
+        if (skipped.length) alert(data.message);
+        else showToast(data.message || 'Imported Splitwise CSV!');
         loadLedgerSummary();
       } catch (err) {
         alert(err.message);

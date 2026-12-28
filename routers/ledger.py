@@ -2,6 +2,7 @@ import csv
 import threading
 import io
 import hashlib
+import re
 import datetime
 from typing import Optional, List, Literal, Dict
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File, Form, status
@@ -622,6 +623,32 @@ def _parse_float(val: Optional[str]) -> float:
         return 0.0
 
 
+_CSV_DAY_RE = re.compile(r"(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})(?:[ T].*)?$")
+
+
+def _month_comes_first(dates: List[str]) -> bool:
+    """Splitwise writes 2026-12-31. Excel rewrites that when it saves the file, in the order of the computer: one date
+    with a part above 12 gives the order of the whole file away. Without one it is the Israeli order, day first."""
+    parts = [(int(m[1]), int(m[2])) for m in map(_CSV_DAY_RE.match, dates) if m]
+    return any(b > 12 for _, b in parts) and not any(a > 12 for a, _ in parts)
+
+
+def _read_csv_date(raw: str, month_first: bool) -> Optional[datetime.datetime]:
+    """The plain day of a row, or None when it cannot be read: saved as today, it would sit in a wrong month."""
+    try:
+        day = datetime.datetime.strptime(raw[:10], "%Y-%m-%d")
+    except ValueError:
+        m = _CSV_DAY_RE.match(raw)
+        if not m:
+            return None
+        a, b, year = int(m[1]), int(m[2]), int(m[3])
+        try:
+            day = datetime.datetime(year + 2000 if year < 100 else year, a if month_first else b, b if month_first else a)
+        except ValueError:
+            return None
+    return day if day.year >= 2000 else None
+
+
 def _ingest_splitwise_csv_text(csv_text: str, db: Session) -> dict:
     reader = csv.reader(io.StringIO(csv_text.lstrip("\ufeff")))
     rows = [r for r in reader if any(cell.strip() for cell in r)]
@@ -667,6 +694,8 @@ def _ingest_splitwise_csv_text(csv_text: str, db: Session) -> dict:
     imported_count = 0
     skipped_duplicates = 0
     skipped_foreign: List[str] = []
+    skipped_undated: List[str] = []
+    month_first = _month_comes_first([r[date_idx].strip() for r in rows[header_idx + 1:] if date_idx < len(r)])
 
     for row in rows[header_idx + 1:]:
         if len(row) <= max(desc_idx, cost_idx, tamir_idx, mikush_idx):
@@ -692,22 +721,20 @@ def _ingest_splitwise_csv_text(csv_text: str, db: Session) -> dict:
                 skipped_foreign.append(f"{desc} ({cur})")
                 continue
 
-        row_sig = f"{date_str}|{desc}|{cost:.2f}|{tamir_net:.2f}|{mikush_net:.2f}"
-        ext_hash = hashlib.sha256(row_sig.encode("utf-8")).hexdigest()
+        tx_date = _read_csv_date(date_str, month_first)
+        if tx_date is None:
+            skipped_undated.append(f"{desc} ({date_str or 'no date'})")
+            continue
 
-        exists = db.query(LedgerTransaction).filter(LedgerTransaction.external_hash == ext_hash).first()
+        # The same row is a duplicate however its date is written, also after Excel saved the file again
+        ext_hash, as_written = (
+            hashlib.sha256(f"{day}|{desc}|{cost:.2f}|{tamir_net:.2f}|{mikush_net:.2f}".encode("utf-8")).hexdigest()
+            for day in (tx_date.date().isoformat(), date_str)
+        )
+        exists = db.query(LedgerTransaction).filter(LedgerTransaction.external_hash.in_((ext_hash, as_written))).first()
         if exists:
             skipped_duplicates += 1
             continue
-
-        # Parse transaction date
-        tx_date = utc_now()
-        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%Y-%m-%d %H:%M:%S"):
-            try:
-                tx_date = datetime.datetime.strptime(date_str, fmt)
-                break
-            except ValueError:
-                continue
 
         is_payment = category.lower() == "payment" or "paid" in desc.lower() or "שילם" in desc.lower()
 
@@ -756,12 +783,18 @@ def _ingest_splitwise_csv_text(csv_text: str, db: Session) -> dict:
         "imported_count": imported_count,
         "skipped_duplicates": skipped_duplicates,
         "skipped_foreign_currency": skipped_foreign,
+        "skipped_unreadable_date": skipped_undated,
         "message": f"Imported {imported_count} Splitwise transaction(s)"
         + (f" ({skipped_duplicates} duplicates skipped)" if skipped_duplicates else "")
         + (
             f". Skipped {len(skipped_foreign)} non-shekel row(s); add them by hand in ₪: {', '.join(skipped_foreign[:5])}"
             + ("…" if len(skipped_foreign) > 5 else "")
             if skipped_foreign else ""
+        )
+        + (
+            f". Skipped {len(skipped_undated)} row(s) without a readable date; add them by hand: {', '.join(skipped_undated[:5])}"
+            + ("…" if len(skipped_undated) > 5 else "")
+            if skipped_undated else ""
         ),
         "summary": compute_ledger_balance(db),
     }

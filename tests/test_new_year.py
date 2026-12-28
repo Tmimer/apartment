@@ -339,3 +339,48 @@ def test_hub_date_fields(live_hub_server):  # noqa: F811
         assert dates["Cash, long ago"] == earlier.isoformat()
         assert dates["🧾 Corner Shop"] == earlier.isoformat()
         browser.close()
+
+
+def _import_csv(api, *rows):
+    lines = "".join(f"{day},{name},Food,{cost},ILS,{cost / 2},-{cost / 2}\n" for day, name, cost in rows)
+    r = api.post("/api/ledger/import-splitwise", json={"csv_content": "Date,Description,Category,Cost,Currency,Tamir,Mikush\n" + lines})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+@pytest.mark.parametrize("days, expected", [
+    (["01/02/2027", "31/01/2027"], ["2027-02-01", "2027-01-31"]),  # saved by an Israeli Excel
+    (["02/01/2027", "01/31/2027"], ["2027-02-01", "2027-01-31"]),  # saved by an American one
+    (["1/2/27", "3/2/27"], ["2027-02-01", "2027-02-03"]),  # nothing gives the order away: day first
+    (["1.2.2027", "31-12-2026"], ["2027-02-01", "2026-12-31"]),
+    (["2027-02-01", "2027-02-01 18:45:00"], ["2027-02-01", "2027-02-01"]),
+])
+def test_splitwise_file_saved_by_excel_keeps_its_days(api, days, expected):
+    assert _import_csv(api, (days[0], "first", 10), (days[1], "second", 20))["imported_count"] == 2
+    assert _exported(api, "all") == dict(zip(("first", "second"), expected))
+
+
+def test_splitwise_rows_without_a_readable_date_are_named_not_saved_as_today(api):
+    r = _import_csv(api, ("2027-02-01", "fine", 10), ("yesterday", "vague", 20), ("", "empty", 30), ("31/02/2027", "impossible", 40), ("0026-12-31", "old", 50))
+    assert r["imported_count"] == 1 and _exported(api, "all") == {"fine": "2027-02-01"}
+    assert r["skipped_unreadable_date"] == ["vague (yesterday)", "empty (no date)", "impossible (31/02/2027)", "old (0026-12-31)"]
+    assert "add them by hand: vague (yesterday)" in r["message"]
+
+
+def test_the_same_splitwise_file_saved_again_by_excel_adds_nothing(api):
+    assert _import_csv(api, ("2026-12-31", "rent", 100), ("2027-01-02", "milk", 10))["imported_count"] == 2
+    again = _import_csv(api, ("31/12/2026", "rent", 100), ("02/01/2027", "milk", 10), ("03/01/2027", "bread", 12))
+    assert (again["imported_count"], again["skipped_duplicates"]) == (1, 2)
+
+
+def test_rows_imported_before_with_a_slash_date_are_still_known(api):
+    import hashlib
+    from models.ledger import LedgerTransaction
+    db = next(plants_app.app.dependency_overrides[database.get_db]())
+    db.add(LedgerTransaction(
+        description="rent", category="Food", paid_by="Tamir", total_amount=100, split_rule="SHARED_50_50", tamir_share=50,
+        mikush_share=50, source_type="splitwise_csv", is_settled=False, transaction_date=datetime.datetime(2026, 12, 31),
+        external_hash=hashlib.sha256("31/12/2026|rent|100.00|50.00|-50.00".encode()).hexdigest(),
+    ))
+    db.commit(); db.close()
+    assert _import_csv(api, ("31/12/2026", "rent", 100))["skipped_duplicates"] == 1
