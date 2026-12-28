@@ -1,4 +1,5 @@
 import os
+import datetime
 import re
 import json
 from typing import Optional, List, Dict, Any, Literal
@@ -909,6 +910,8 @@ Extract every item from the image into the required JSON schema carefully obeyin
    {active_list_hint}
 8. **Allowed Categories:**
    Use ONLY one of: {", ".join(GROCERY_CATEGORIES)}.
+9. **Receipt Date:**
+   Set `receipt_date` to the purchase date as YYYY-MM-DD. Israeli receipts print the day first (05/01/27 is 5 January 2027). If it is missing or not clearly readable, use null; never guess.
 """
 
     data, provider_used, model_used = generate_structured_multimodal(
@@ -961,6 +964,31 @@ _EXPENSE_CATEGORY_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
+_DATE_LINE_RE = re.compile(
+    r"^(?:\d{1,2}:\d{2}(?::\d{2})?\s+)?(?:תאריך|date)?\s*:?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2}))"
+    r"(?:\s+(?:שעה|time)?\s*:?\s*\d{1,2}:\d{2}(?::\d{2})?)?$",
+    re.IGNORECASE,
+)
+
+
+def read_receipt_date(raw: Optional[str]) -> Optional[datetime.date]:
+    """The calendar day in "2026-12-31", "31/12/2026" or "31.12.26" (day first, as in Israel). None if it is not one."""
+    text = str(raw or "").strip()
+    m = re.match(r"(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)", text)
+    if m:
+        year, month, day = (int(x) for x in m.groups())
+    else:
+        m = re.match(r"(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})(?!\d)", text)
+        if not m:
+            return None
+        day, month, year = (int(x) for x in m.groups())
+        year += 2000 if year < 100 else 0
+    try:
+        return datetime.date(year, month, day)
+    except ValueError:
+        return None
+
+
 def parse_receipt_text_locally(
     receipt_text: str,
     learned_rules_map: Optional[Dict[str, dict]] = None,
@@ -973,6 +1001,7 @@ def parse_receipt_text_locally(
     raw_items: List[dict] = []
     detected_merchant = (merchant_name or "").strip() or "Supermarket Receipt"
     printed_total: Optional[float] = None
+    receipt_date: Optional[str] = None
 
     weight_re = re.compile(
         r"(\d+(?:\.\d+)?)\s*(?:ק\"ג|קג|ק׳ג|kg)?\s*[xX*×@]\s*(\d+(?:\.\d+)?)\s*(?:=\s*(\d+(?:\.\d+)?))?"
@@ -982,6 +1011,12 @@ def parse_receipt_text_locally(
 
     for idx, line in enumerate(lines):
         if re.fullmatch(r"[-=*_.#\s]{3,}", line):
+            continue
+
+        # The date line is not an item: "תאריך: 01/01/2027" used to be read as something that costs 2027 shekels
+        m_date = _DATE_LINE_RE.match(line)
+        if m_date and read_receipt_date(m_date.group(1)):
+            receipt_date = receipt_date or read_receipt_date(m_date.group(1)).isoformat()
             continue
 
         norm_line = normalize_item_key(line)
@@ -1070,7 +1105,7 @@ def parse_receipt_text_locally(
     return {
         "merchant_name": detected_merchant,
         "receipt_type": receipt_type or "supermarket",
-        "receipt_date": None,
+        "receipt_date": receipt_date,
         "currency": "ILS",
         "printed_total": printed_total,
         "items": enriched_items,

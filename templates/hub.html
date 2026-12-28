@@ -1433,6 +1433,9 @@
       grid-template-columns: 1fr 1fr;
       gap: 10px;
     }
+    /* A long option must not push its field past the edge of a phone */
+    .form-row > * { min-width: 0; }
+    .form-row .form-control { width: 100%; box-sizing: border-box; }
     .btn-primary {
       background: var(--emerald);
       color: #042f2e;
@@ -2968,6 +2971,11 @@
             <div id="receipt-total-badge" style="font-family:var(--font-mono); font-weight:800; font-size:1.05rem; color:var(--emerald);">₪0.00</div>
           </div>
 
+          <div class="form-group">
+            <label for="receipt-date">Bought on</label>
+            <input type="date" id="receipt-date" class="form-control">
+          </div>
+
           <!-- Split Summary Grid -->
           <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; text-align:center;">
             <div style="background:rgba(99,102,241,0.14); border:1px solid rgba(129,140,248,0.35); border-radius:var(--radius-sm); padding:6px;">
@@ -3105,6 +3113,10 @@
               <option value="TAMIR_100">🌿 100% Tamir</option>
             </select>
           </div>
+        </div>
+        <div class="form-group">
+          <label for="tx-input-date">Date</label>
+          <input type="date" id="tx-input-date" class="form-control">
         </div>
       </div>
       <div class="modal-footer">
@@ -5445,6 +5457,18 @@
     // everything showed 2-3 hours early (and something done at 00:30 on 1 January showed as 31 December).
     function parseServerTime(iso) {
       return new Date(/(Z|[+-]\d\d:\d\d)$/.test(iso) ? iso : iso + 'Z');
+    }
+
+    // Today on this phone, as a date field writes it. toISOString() would still say yesterday until 02:00.
+    function localToday() {
+      return new Date().toLocaleDateString('en-CA');
+    }
+
+    // An expense can be from today or earlier, never from tomorrow.
+    function setDayField(id, day) {
+      const el = document.getElementById(id);
+      el.max = localToday();
+      el.value = day && day <= el.max ? day : el.max;
     }
 
     function escapeHtml(str) {
@@ -8323,6 +8347,7 @@
           throw new Error(apiErrorMessage(data, `Could not parse receipt (HTTP ${res.status})`));
         }
         currentReceiptReview = data;
+        setDayField('receipt-date', data.receipt_date);
         if (statusEl) {
           statusEl.style.display = 'block';
           const count = (data.items || []).length;
@@ -8399,6 +8424,7 @@
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(apiErrorMessage(data, 'Could not parse receipt text'));
         currentReceiptReview = data;
+        setDayField('receipt-date', data.receipt_date);
         renderReceiptReview();
       } catch (err) {
         const msg = (err && err.name === 'AbortError')
@@ -8541,6 +8567,7 @@
             receipt_type: currentReceiptReview.receipt_type,
             paid_by: paidBy,
             items: currentReceiptReview.items,
+            purchase_date: document.getElementById('receipt-date').value || null,
             auto_cross_off_groceries: true,
             save_flipped_rules: true
           })
@@ -8757,6 +8784,7 @@
       document.getElementById('tx-input-category').value = presetCategory || 'Other';
       document.getElementById('tx-input-paid-by').value = currentProfile;
       document.getElementById('tx-input-split').value = presetCategory === 'Produce' ? 'MIKUSH_100' : 'SHARED_50_50';
+      setDayField('tx-input-date');
       openModal('ledger-expense-modal');
     }
 
@@ -8768,9 +8796,14 @@
       const category = document.getElementById('tx-input-category').value;
       const paidBy = document.getElementById('tx-input-paid-by').value;
       const splitRule = document.getElementById('tx-input-split').value;
+      const day = document.getElementById('tx-input-date').value;
 
       if (!desc || !amount || amount <= 0) {
         alert('Please enter a description and positive amount.');
+        return;
+      }
+      if (day > localToday()) {
+        alert('The date is in the future.');
         return;
       }
 
@@ -8785,6 +8818,8 @@
             paid_by: paidBy,
             total_amount: amount,
             split_rule: splitRule,
+            // Noon, so the day and the month stay the same in any time zone. Today keeps the exact time.
+            transaction_date: day && day !== localToday() ? new Date(`${day}T12:00:00`).toISOString() : null,
             source_type: ['Rent', 'Arnona', 'Electricity', 'Water', 'Internet', 'Gas / Vaad Bayit'].includes(category) ? 'recurring_bill' : 'manual'
           })
         });

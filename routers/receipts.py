@@ -17,7 +17,7 @@ from models.groceries import GroceryItem, GROCERY_CATEGORIES
 from models.ledger import LearnedItemRule, ReceiptScan, LedgerTransaction
 from routers.groceries import record_purchase_event
 from routers.ledger import compute_ledger_balance
-from routers.plants import to_local_time
+from routers.plants import local_noon, to_local_time
 from security import require_auth_api, get_active_profile
 from services.gemini_service import (
     GeminiAPIKeyMissingError,
@@ -26,6 +26,7 @@ from services.gemini_service import (
     get_ai_providers_status,
     classify_grocery_metadata,
     normalize_item_key,
+    read_receipt_date,
     infer_grocery_category,
     process_and_enrich_receipt_items,
     calculate_receipt_totals,
@@ -67,9 +68,28 @@ class ReceiptCommitPayload(BaseModel):
     items: List[dict]
     auto_cross_off_groceries: bool = True
     save_flipped_rules: bool = True
+    purchase_date: Optional[str] = None  # the day it was bought, YYYY-MM-DD; without it, now
 
 
 # ===================== HELPERS =====================
+# A date read from a photo is only offered when it is this recent; an older one is more likely misread.
+SCANNED_DATE_LOOKBACK_DAYS = 60
+# The person can pick an older day by hand, up to a year back.
+PICKED_DATE_LOOKBACK_DAYS = 366
+
+
+def _recent_day(raw: Optional[str], lookback_days: int) -> Optional[datetime.date]:
+    """The day in `raw` if it is today or within the lookback on the apartment's calendar, else None."""
+    day = read_receipt_date(raw)
+    today = to_local_time(utc_now()).date()
+    return day if day and 0 <= (today - day).days <= lookback_days else None
+
+
+def _offered_date(parsed: dict) -> Optional[str]:
+    day = _recent_day(parsed.get("receipt_date"), SCANNED_DATE_LOOKBACK_DAYS)
+    return day.isoformat() if day else None
+
+
 def _load_learned_rules_map(db: Session) -> dict:
     rules = db.query(LearnedItemRule).all()
     return {
@@ -406,7 +426,7 @@ async def parse_receipt_endpoint(
             "warnings": _receipt_review_warnings(enriched, totals, None, "ILS", db),
             "merchant_name": merchant_name or "Supermarket Receipt",
             "receipt_type": receipt_type or "supermarket",
-            "receipt_date": datetime.date.today().isoformat(),
+            "receipt_date": to_local_time(utc_now()).date().isoformat(),
             "currency": "ILS",
             "paid_by": active_user,
             "items": enriched,
@@ -430,6 +450,7 @@ async def parse_receipt_endpoint(
         return {
             "status": "ok",
             **parsed,
+            "receipt_date": _offered_date(parsed),
             "warnings": _receipt_review_warnings(parsed["items"], totals, parsed.get("printed_total"), parsed.get("currency"), db),
             "paid_by": active_user,
             "totals": totals,
@@ -489,6 +510,7 @@ async def parse_receipt_endpoint(
     return {
         "status": "ok",
         **parsed,
+        "receipt_date": _offered_date(parsed),
         "warnings": _receipt_review_warnings(parsed["items"], totals, parsed.get("printed_total"), parsed.get("currency"), db),
         "paid_by": active_user,
         "totals": totals,
@@ -594,6 +616,9 @@ def commit_reviewed_receipt(
 def _commit_reviewed_receipt_locked(payload: ReceiptCommitPayload, request: Request, db: Session) -> dict:
     active_user = get_active_profile(request)
     now = utc_now()
+    # The month it counts in is the month it was bought. Bought today keeps the exact time, for the order of the list.
+    bought_on = _recent_day(payload.purchase_date, PICKED_DATE_LOOKBACK_DAYS)
+    bought_at = local_noon(bought_on) if bought_on and bought_on != to_local_time(now).date() else now
 
     # Load existing learned rules so non-flipped items respect rules, while user-flipped items override
     learned_rules_map = _load_learned_rules_map(db)
@@ -712,7 +737,7 @@ def _commit_reviewed_receipt_locked(payload: ReceiptCommitPayload, request: Requ
         source_type="receipt_scan",
         receipt_scan_id=scan.id,
         is_settled=False,
-        transaction_date=now,
+        transaction_date=bought_at,
         created_at=now,
     )
     db.add(tx)

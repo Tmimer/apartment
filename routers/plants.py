@@ -457,6 +457,12 @@ def to_local_time(dt: datetime.datetime) -> datetime.datetime:
     return normalize_utc(dt).replace(tzinfo=datetime.timezone.utc).astimezone(_resolve_reminder_timezone()[0])
 
 
+def local_noon(day: datetime.date) -> datetime.datetime:
+    """Noon of a calendar day on the apartment's clock, as stored (UTC): safely inside that day and its month."""
+    noon = datetime.datetime.combine(day, datetime.time(12), tzinfo=_resolve_reminder_timezone()[0])
+    return normalize_utc(noon)
+
+
 def _parse_hhmm(raw: Optional[str], default_minutes: int) -> Optional[int]:
     """Parses 'HH:MM' or bare hour 'HH' into minutes since midnight. Returns None when explicitly disabled."""
     if raw is None:

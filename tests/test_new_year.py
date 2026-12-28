@@ -134,6 +134,56 @@ def test_rescanned_receipt_warning_names_the_local_day(api, clock):
     assert any("already added on 01/01/2027" in w for w in warnings), warnings
 
 
+def _commit(api, name, **extra):
+    r = api.post("/api/receipts/commit", json={
+        "merchant_name": name, "paid_by": "Tamir", "items": [{"name": "Milk", "net_price": 100, "split_rule": "SHARED_50_50"}], **extra,
+    })
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_receipt_from_december_added_in_january_counts_in_december(api, clock):
+    clock(2027, 1, 2, 9, 0)
+    _commit(api, "party", purchase_date="2026-12-31")
+    _commit(api, "today", purchase_date="2027-01-02")
+    summary = _commit(api, "no date")["summary"]
+    assert _month_totals(api) == {"2026-12": 100.0, "2027-01": 200.0}
+    assert _exported(api, "all") == {"🧾 party": "2026-12-31", "🧾 today": "2027-01-02", "🧾 no date": "2027-01-02"}
+    # Who owes whom does not depend on the date
+    assert summary["net_balance"] == 150.0
+
+
+@pytest.mark.parametrize("wrong", ["2027-01-03", "2025-12-31", "2027-02-29", "yesterday", "", None])
+def test_impossible_purchase_dates_mean_now(api, clock, wrong):
+    clock(2027, 1, 2, 9, 0)
+    _commit(api, "odd", purchase_date=wrong)
+    assert _exported(api, "all") == {"🧾 odd": "2027-01-02"}
+
+
+def test_new_year_night_offers_the_local_day(api, clock):
+    clock(2026, 12, 31, 22, 30)  # 00:30 on 1 January
+    _commit(api, "first of the year", purchase_date="2027-01-01")
+    _commit(api, "yesterday", purchase_date="2026-12-31")
+    assert _exported(api, "all") == {"🧾 first of the year": "2027-01-01", "🧾 yesterday": "2026-12-31"}
+
+
+@pytest.mark.parametrize("line, offered", [
+    ("תאריך: 31/12/2026", "2026-12-31"), ("31.12.26 18:45", "2026-12-31"), ("18:45 31/12/26", "2026-12-31"), ("Date 2026-12-31", "2026-12-31"),
+    ("תאריך: 31/12/2025", None), ("תאריך: 03/01/2027", None),
+])
+def test_date_line_in_pasted_text_is_the_date_and_not_an_item(api, clock, line, offered):
+    clock(2027, 1, 2, 9, 0)
+    parsed = api.post("/api/receipts/parse", json={"receipt_text": f"Corner Shop\n{line}\nMilk 7.50"}).json()
+    assert parsed["receipt_date"] == offered
+    assert parsed["totals"]["total_amount"] == 7.5
+
+
+def test_an_item_that_only_looks_a_bit_like_a_date_stays_an_item(api):
+    parsed = api.post("/api/receipts/parse", json={"receipt_text": "Corner Shop\nMilk 3% 7.50\nBeer 12/6 24.90\n45.13.26 9.90"}).json()
+    assert parsed["totals"]["total_amount"] == 42.3
+    assert parsed["receipt_date"] is None
+
+
 def test_plant_chart_labels_use_the_local_day(api, clock):
     clock(2026, 12, 31, 22, 30)
     plant = api.post("/plants/api/plants", json={"name": "Fern"}).json()
@@ -189,4 +239,51 @@ def test_hub_shows_server_times_on_the_phone_clock(live_hub_server):  # noqa: F8
         expect(page.locator(f"#maintenance-card-{task_id}")).to_contain_text("Due Jan 1")
         page.evaluate(f"openHistoryModal({plant_id})")
         expect(page.locator("#history-items-list .history-date").first).to_contain_text("Jan 1, 12:30 AM")
+        browser.close()
+
+
+def test_hub_date_fields(live_hub_server):  # noqa: F811
+    """An expense can be given an earlier day, and a pasted receipt brings its own."""
+    from playwright.sync_api import expect, sync_playwright
+
+    base_url, _ = live_hub_server
+    israel = datetime.timezone(datetime.timedelta(hours=2))
+    today = datetime.datetime.now(datetime.timezone.utc).astimezone(israel).date()
+    earlier = today - datetime.timedelta(days=40)
+
+    with sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(headless=True)
+        except Exception as exc:
+            if "Executable doesn't exist" in str(exc) or "playwright install" in str(exc):
+                pytest.skip("Playwright Chromium browser not installed")
+            raise
+        context = browser.new_context(timezone_id="Asia/Jerusalem", locale="en-US", service_workers="block", viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        assert page.request.post(f"{base_url}/api/auth/login", data={"passcode": "apartment123"}).status == 200
+        page.goto(f"{base_url}/ledger", wait_until="networkidle")
+
+        page.evaluate("openAddExpenseModal('Other')")
+        assert page.input_value("#tx-input-date") == page.evaluate("localToday()")
+        # Every field ends inside a phone's screen, also with the longest category
+        page.select_option("#tx-input-category", "Date Night / Takeout")
+        assert page.evaluate("Math.max(...[...document.querySelectorAll('#ledger-expense-modal .form-control')].map(e => e.getBoundingClientRect().right))") <= 390
+        page.fill("#tx-input-desc", "Cash, long ago")
+        page.fill("#tx-input-amount", "31")
+        page.fill("#tx-input-date", earlier.isoformat())
+        page.evaluate("submitLedgerExpense()")
+        expect(page.locator("#ledger-expense-modal")).not_to_be_visible()
+
+        page.evaluate("openModal('receipt-scanner-modal')")
+        page.evaluate("""(text) => { document.getElementById('receipt-text-input').value = text; return parseReceiptTextFromModal(); }""",
+                      f"Corner Shop\n{earlier.strftime('%d/%m/%Y')}\nMilk 7.50")
+        expect(page.locator("#receipt-date")).to_be_visible()
+        assert page.input_value("#receipt-date") == earlier.isoformat()
+        page.evaluate("commitReviewedReceipt()")
+        expect(page.locator("#receipt-scanner-modal")).not_to_be_visible()
+
+        rows = list(csv.DictReader(io.StringIO(page.request.get(f"{base_url}/api/ledger/export.csv?month=all").body().decode("utf-8-sig"))))
+        dates = {r["Description"]: r["Date"] for r in rows}
+        assert dates["Cash, long ago"] == earlier.isoformat()
+        assert dates["🧾 Corner Shop"] == earlier.isoformat()
         browser.close()
