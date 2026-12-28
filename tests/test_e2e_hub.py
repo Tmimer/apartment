@@ -403,6 +403,8 @@ def test_e2e_shared_apartment_hub_desktop_and_mobile(live_hub_server, viewport_n
         page.locator("#splitwise-csv-file").set_input_files(csv_path)
         page.locator("#splitwise-import-modal .modal-footer .btn-primary").click()
         expect(page.locator("#splitwise-import-modal")).not_to_have_class(re.compile(r"open"))
+        # The list is drawn again after the import: measure its buttons only once the new row is there
+        expect(page.locator("#ledger-transactions-list")).to_contain_text("Arnona Test")
 
         # Mobile touch-target verification for action buttons in ledger/list
         if viewport_name == "mobile_s22_412x915":
